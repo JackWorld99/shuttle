@@ -11,6 +11,7 @@ import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/http_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
+import 'package:localsend_app/provider/network/shareme_reconnect_wake.dart';
 import 'package:localsend_app/provider/network/shareme_send_resume.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/provider/send_queue_provider.dart' show QueueStep, classifyQueueResult;
@@ -143,6 +144,8 @@ void main() {
         persistenceProvider.overrideWithValue(MockPersistenceService()),
         settingsProvider.overrideWithNotifier((ref) => _TestSettingsService(MockPersistenceService())),
         httpProvider.overrideWithBuilder((_) => _HttpClientCollection(receiver)),
+        // A network change wakes only once here (no timers left running after a test)
+        reconnectWakeProvider.overrideWithValue(ReconnectWake(times: const [Duration.zero])),
         deviceFullInfoProvider.overrideWithBuilder((_) => _createDevice(fingerprint: 'self')),
         parentIsolateProvider.overrideWithReducer(
           notifier: (_) => IsolateController(initialState: ParentIsolateState.initial(_SyncState())),
@@ -180,6 +183,36 @@ void main() {
         // In the background, so no page opens; a background session closes itself once everything is sent.
         background: true,
       );
+
+  /// [send] with the file ID fixed to "file-1"
+  Future<void> sendFile(RefenaContainer ref) => ref
+      .notifier(sendProvider)
+      .startSession(
+        target: _createDevice(fingerprint: 'target'),
+        files: [
+          const CrossFile(
+            name: 'video.mp4',
+            fileType: FileType.video,
+            size: 1000,
+            thumbnail: null,
+            asset: null,
+            path: null,
+            bytes: [1, 2, 3],
+            lastModified: null,
+            lastAccessed: null,
+          ),
+        ],
+        background: true,
+        sessionId: 'session-1',
+        fileIds: ['file-1'],
+        askPin: false,
+      );
+
+  /// Whether the only session is waiting to try continuing again
+  bool reconnecting(RefenaContainer ref) {
+    final sessions = ref.read(sendProvider);
+    return sessions.length == 1 && ref.read(sendResumeProvider).get(sessions.keys.single)?.reconnectAttempt != null;
+  }
 
   test('a lost connection continues the file in a new session at the offset the receiver names', () async {
     late String fileId;
@@ -332,6 +365,103 @@ void main() {
     expect(uploads().last.files.single.resumeOffset, 400);
   });
 
+  group('waking up the attempts to continue (Wi-Fi back, receiver back)', () {
+    // With real Wi-Fi loss the connection often came back right between two attempts, and the next one was only due up to
+    // 50 s later: a wake must end the wait at once.
+    const longWait = Duration(hours: 1);
+    Never unreachable(PrepareUploadRequestDto _) => throw const RsHttpClientError.reqwest('network unreachable');
+    List<HttpUploadEvent> lost() => [HttpUploadFileFailedEvent(fileId: 'file-1', error: 'connection abort', connectionLost: true)];
+    List<HttpUploadEvent> finished() => [HttpUploadFileFinishedEvent(fileId: 'file-1')];
+
+    test('a network change ends the wait: the next attempt goes out right away and continues at the offset', () async {
+      continueDelays = const [longWait, longWait, longWait];
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        (payload) => _accepted('remote-2', 'file-1', 'token-2', 600),
+      ]);
+      uploadScripts = [lost, finished];
+      final ref = container(receiver);
+      final sending = sendFile(ref);
+
+      await _until(() => reconnecting(ref));
+      expect(receiver.requests, hasLength(1));
+      ref.read(reconnectWakeProvider).networkChanged();
+      await sending.timeout(const Duration(seconds: 5));
+
+      expect(receiver.requests, hasLength(2));
+      expect(receiver.requests[1].shuttleResume?.resumeOf, 'remote-1');
+      expect(uploads().last.files.single.resumeOffset, 600);
+      expect(ref.read(sendProvider), isEmpty);
+    });
+
+    test('the receiver showing up again ends the wait; another device does not', () async {
+      continueDelays = const [longWait, longWait, longWait];
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        (payload) => _accepted('remote-2', 'file-1', 'token-2', 600),
+      ]);
+      uploadScripts = [lost, finished];
+      final ref = container(receiver);
+      final sending = sendFile(ref);
+
+      await _until(() => reconnecting(ref));
+      ref.read(reconnectWakeProvider).deviceConfirmed('someone-else');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(receiver.requests, hasLength(1));
+      ref.read(reconnectWakeProvider).deviceConfirmed('target');
+      await sending.timeout(const Duration(seconds: 5));
+
+      expect(receiver.requests, hasLength(2));
+      expect(ref.read(sendProvider), isEmpty);
+    });
+
+    test('a wake that comes while an attempt is still running ends the next wait at once', () async {
+      continueDelays = const [Duration.zero, longWait, longWait];
+      final firstTry = Completer<PrepareUploadResult>();
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        (payload) => firstTry.future,
+        (payload) => _accepted('remote-2', 'file-1', 'token-2', 600),
+      ]);
+      uploadScripts = [lost, finished];
+      final ref = container(receiver);
+      final sending = sendFile(ref);
+
+      await _until(() => receiver.requests.length == 2);
+      ref.read(reconnectWakeProvider).networkChanged();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      firstTry.completeError(const RsHttpClientError.reqwest('no route to host'));
+      await sending.timeout(const Duration(seconds: 5));
+
+      expect(receiver.requests, hasLength(3));
+      expect(ref.read(sendProvider), isEmpty);
+    });
+
+    test('after a network change the attempts start over, so it does not give up just as the network is back', () async {
+      continueDelays = const [Duration.zero, longWait];
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        unreachable, // right away
+        unreachable, // woken by the network change
+        unreachable, // the first delay again: the attempts started over
+        (payload) => _accepted('remote-2', 'file-1', 'token-2', 600), // woken by the receiver
+      ]);
+      uploadScripts = [lost, finished];
+      final ref = container(receiver);
+      final sending = sendFile(ref);
+
+      await _until(() => receiver.requests.length == 2);
+      ref.read(reconnectWakeProvider).networkChanged();
+      await _until(() => receiver.requests.length == 4);
+      ref.read(reconnectWakeProvider).deviceConfirmed('target');
+      await sending.timeout(const Duration(seconds: 5));
+
+      expect(receiver.requests, hasLength(5));
+      expect(uploads().last.files.single.resumeOffset, 600);
+      expect(ref.read(sendProvider), isEmpty);
+    });
+  });
+
   test('a receiver without the extension (LocalSend) fails the file as before', () async {
     late String fileId;
     final receiver = _Receiver([
@@ -379,6 +509,15 @@ void main() {
     expect(ref.read(fileTransferProvider).getStatus(sessionId: sessionId, fileId: fileId), FileStatus.failed);
     expect(ref.read(sendResumeProvider).get(sessionId)!.canContinue, isFalse);
   });
+}
+
+/// Waits (in real time, at most 5 s) until [done]
+Future<void> _until(bool Function() done) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  while (!done()) {
+    if (DateTime.now().isAfter(deadline)) throw StateError('timed out waiting');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
 }
 
 Device _createDevice({required String fingerprint}) {

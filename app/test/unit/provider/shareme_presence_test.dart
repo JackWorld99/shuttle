@@ -65,7 +65,7 @@ void main() {
       expect(targets, isEmpty);
     });
 
-    test('devices in an active transfer are not asked (clearly online; a slow moment in a big transfer must not count as offline)', () {
+    test('devices in an active transfer are asked too, marked busy (a dropped transfer only got going again once the PC asked)', () {
       final targets = presenceTargets(
         nearby: [_device(_pcFp, '192.168.9.20'), _device(_phoneFp, '192.168.9.128')],
         favorites: [_favorite(_pcFp, '192.168.9.20'), _favorite(_phoneFp, '192.168.9.128')],
@@ -73,7 +73,8 @@ void main() {
         https: true,
         busy: {_pcFp},
       );
-      expect(targets.map((t) => t.fingerprint), [_phoneFp]);
+      expect(targets.map((t) => t.fingerprint), [_pcFp, _phoneFp]);
+      expect(targets.map((t) => t.busy), [true, false]);
     });
   });
 
@@ -104,6 +105,57 @@ void main() {
       final offline = target();
       expect(presenceDue(offline, now.subtract(const Duration(seconds: 40)), now, waiting: true), isFalse);
       expect(presenceDue(offline, now.subtract(const Duration(minutes: 1)), now, waiting: true), isTrue);
+    });
+
+    group('the LAN addresses of an offline device in between', () {
+      // Real Wi-Fi loss: a phone back on the Wi-Fi often couldn't reach the PC until the PC asked it, and the PC asked only
+      // every 5 minutes. LAN asks cost nothing; Tailscale ones can wake a phone's mobile radio, so those keep the long interval.
+      final offline = PresenceTarget(
+        fingerprint: _phoneFp,
+        https: true,
+        addresses: const [(ip: '192.168.9.128', port: 53317), (ip: '100.101.102.103', port: 53317)],
+        listed: null,
+      );
+      DateTime ago(int seconds) => now.subtract(Duration(seconds: seconds));
+
+      test('every 20 s only its LAN addresses; all of them once the 5 minutes are over', () {
+        final lan = presenceAsk(offline, lastAsked: ago(60), lastAskedLan: ago(20), now: now);
+        expect(lan?.all, isFalse);
+        expect(lan?.target.addresses.map((a) => a.ip), ['192.168.9.128']);
+        expect(lan?.target.listed, isNull);
+
+        expect(
+          presenceAsk(offline, lastAsked: ago(60), lastAskedLan: ago(10), now: now),
+          isNull,
+          reason: 'asked 10 s ago',
+        );
+
+        final all = presenceAsk(offline, lastAsked: ago(300), lastAskedLan: ago(20), now: now);
+        expect(all?.all, isTrue);
+        expect(all?.target.addresses.map((a) => a.ip), ['192.168.9.128', '100.101.102.103']);
+      });
+
+      test('a device known only by its Tailscale address waits for the long interval', () {
+        final remote = PresenceTarget(fingerprint: _phoneFp, https: true, addresses: const [(ip: '100.101.102.103', port: 53317)], listed: null);
+        expect(presenceAsk(remote, lastAsked: ago(60), lastAskedLan: ago(60), now: now), isNull);
+        expect(presenceAsk(remote, lastAsked: ago(300), lastAskedLan: ago(60), now: now)?.all, isTrue);
+      });
+
+      test('online devices are asked as before, never with only some addresses', () {
+        final online = PresenceTarget(
+          fingerprint: _phoneFp,
+          https: true,
+          addresses: offline.addresses,
+          listed: _device(_phoneFp, '192.168.9.128', type: DeviceType.mobile),
+        );
+        expect(presenceAsk(online, lastAsked: ago(30), lastAskedLan: ago(30), now: now), isNull);
+        expect(presenceAsk(online, lastAsked: ago(60), lastAskedLan: ago(60), now: now)?.all, isTrue);
+      });
+
+      test('force and the shorter interval for a queued device still ask every address', () {
+        expect(presenceAsk(offline, lastAsked: ago(30), lastAskedLan: ago(5), now: now, force: true)?.all, isTrue);
+        expect(presenceAsk(offline, lastAsked: ago(60), lastAskedLan: ago(5), now: now, waiting: true)?.all, isTrue);
+      });
     });
   });
 
@@ -179,6 +231,24 @@ void main() {
       final offline = PresenceTarget(fingerprint: _phoneFp, https: true, addresses: const [(ip: '192.168.9.128', port: 53317)], listed: null);
       var calls = 0;
       final found = await checkPresence(offline, (t, a) async {
+        calls++;
+        return null;
+      }, retryDelay: Duration.zero);
+      expect(found, isNull);
+      expect(calls, 1);
+    });
+
+    test('a device in a transfer is asked every 20 s, once per round (a missed answer does not make it offline)', () async {
+      final busy = PresenceTarget(
+        fingerprint: _phoneFp,
+        https: true,
+        addresses: const [(ip: '192.168.9.128', port: 53317)],
+        listed: _device(_phoneFp, '192.168.9.128', type: DeviceType.mobile),
+        busy: true,
+      );
+      expect(presenceIntervalFor(busy), const Duration(seconds: 20), reason: 'an online phone is otherwise asked every 60 s');
+      var calls = 0;
+      final found = await checkPresence(busy, (t, a) async {
         calls++;
         return null;
       }, retryDelay: Duration.zero);

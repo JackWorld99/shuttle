@@ -22,6 +22,13 @@ final localIpProvider = ReduxProvider<LocalIpService, NetworkState>((ref) {
 
 StreamSubscription? _subscription;
 
+/// Shuttle: after each connectivity event the addresses are read again at these delays. The event can come before the new
+/// network's address is set up, and no second one follows: measured on the phone (Xiaomi, Android), with the Wi-Fi back the
+/// event came, the addresses read then had no Wi-Fi address (it appeared about 2 s later), and the app thought it had no Wi-Fi
+/// until the next change, so nothing reacted to the Wi-Fi coming back (docs/wifi-test-2026-11-28.md).
+const _refetchDelays = [Duration(seconds: 2), Duration(seconds: 5), Duration(seconds: 10)];
+final _refetchTimers = <Timer>[];
+
 /// Shuttle: whether the local addresses really changed (Wi-Fi ↔ mobile data, Tailscale connecting or disconnecting). If so, the
 /// old device list should be cleared and a new scan started; otherwise, after the phone switches to mobile data, "my devices"
 /// still show as being on the same Wi-Fi (direct). Only the address sets are compared (order ignored); the first addresses after
@@ -60,6 +67,14 @@ class InitLocalIpAction extends ReduxAction<LocalIpService, NetworkState> {
         // https://github.com/localsend/localsend/issues/78
       } else {
         _subscription = Connectivity().onConnectivityChanged.listen((_) async {
+          for (final timer in _refetchTimers) {
+            timer.cancel();
+          }
+          _refetchTimers.clear();
+          for (final delay in _refetchDelays) {
+            // ignore: discarded_futures
+            _refetchTimers.add(Timer(delay, () => dispatchAsync(FetchLocalIpAction())));
+          }
           await dispatchAsync(FetchLocalIpAction());
         });
       }

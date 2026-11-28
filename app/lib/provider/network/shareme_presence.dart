@@ -37,12 +37,23 @@ import 'package:refena_flutter/refena_flutter.dart';
 // - Asking means one LocalSend register request ("Nearby" discovery uses it too; the peer answers with its info). With
 //   encryption on, the peer's certificate fingerprint is pinned.
 // - Online PCs are asked every 20 s, online phones every 60 s (each ask wakes the phone's radio, which costs more on mobile
-//   data), offline devices every 5 min (they register themselves when they come back, within about 2 s in testing, so this is
-//   only a fallback).
+//   data), offline devices every 5 min (every minute while something waits for them in the send queue).
+// - The LAN addresses of an offline device are asked every 20 s on top of that. Measured with real Wi-Fi loss
+//   (docs/wifi-test-2026-11-28.md): when the phone came back to the Wi-Fi after a few minutes, its own requests to the PC
+//   failed for about 50 s because the PC didn't answer the phone's ARP requests (the phone couldn't even find the PC's network
+//   card on the LAN), while the PC could reach the phone; it resolved right after the PC itself asked the phone. With the PC
+//   asking every 5 minutes, a returning phone once stayed "offline" (and its interrupted send waiting) for 4 min 49 s. LAN asks
+//   cost nothing: a device that isn't on this LAN never receives them. Tailscale addresses keep the longer intervals: over
+//   Tailscale an ask reaches the phone even when Shuttle isn't running there, and each one wakes its mobile radio.
+// - After this device's network changed, every device is asked again right away and 5, 15 and 30 s later
+//   (shareme_reconnect_wake.dart, home_page.dart).
 // - If no address answers within 5 s, ask again after 2 s; only if that fails too is the device removed from the list (shown as
 //   "offline"). A brief drop (phone Wi-Fi power saving) doesn't count.
-// - Devices with an active transfer aren't asked: they are obviously online, and a slow moment in a large transfer shouldn't
-//   count as offline.
+// - Devices with an active transfer are asked every 20 s too, but a missing answer never makes them "offline" (a slow moment in
+//   a large transfer shouldn't count). Asking them is what gets a dropped transfer going again: measured with real Wi-Fi loss,
+//   the phone that was sending could only reach the PC again once the PC had sent something to it (see the ARP note above), and
+//   the PC used to leave a device in a transfer alone. When the phone answers, its attempts to continue are woken
+//   (shareme_reconnect_wake.dart).
 // - While the LAN address is in use, ask only it first and skip Tailscale if it answers; while on Tailscale, ask all addresses
 //   at once, so the LAN path is picked up again after returning to the same Wi-Fi.
 // - The phone only asks while Shuttle is in the foreground (saves battery) and asks everyone once on returning to it; the PC
@@ -64,6 +75,9 @@ const presenceOfflineInterval = Duration(minutes: 5);
 /// How often an offline device is asked while something waits for it in the send queue
 const presenceQueuedInterval = Duration(minutes: 1);
 
+/// How often the LAN addresses (not Tailscale) of an offline device are asked in between (every tick)
+const presenceOfflineLanInterval = Duration(seconds: 20);
+
 /// How long a single ask may go unanswered before it counts as no answer
 const presenceTimeout = Duration(seconds: 5);
 
@@ -83,7 +97,10 @@ class PresenceTarget {
   /// Its current list entry (shown as "online"); null means it is currently shown as "offline"
   final Device? listed;
 
-  const PresenceTarget({required this.fingerprint, required this.https, required this.addresses, required this.listed});
+  /// A transfer with it is in progress: asked every 20 s, never marked offline for not answering
+  final bool busy;
+
+  const PresenceTarget({required this.fingerprint, required this.https, required this.addresses, required this.listed, this.busy = false});
 }
 
 /// Devices with an active transfer (outgoing: connecting or sending; incoming: awaiting acceptance or receiving)
@@ -96,11 +113,13 @@ Set<String> busyFingerprints(Iterable<SendSessionState> sends, ReceiveSessionSta
   };
 }
 
-/// How often to ask this device: [presenceInterval] for an online PC, [presenceMobileInterval] for an online phone,
-/// [presenceOfflineInterval] when offline ([presenceQueuedInterval] when something [waiting] for it in the send queue)
+/// How often to ask this device: [presenceInterval] for an online PC or a device in a transfer, [presenceMobileInterval] for an
+/// online phone, [presenceOfflineInterval] when offline ([presenceQueuedInterval] when something [waiting] for it in the send
+/// queue)
 Duration presenceIntervalFor(PresenceTarget target, {bool waiting = false}) {
   final listed = target.listed;
   if (listed == null) return waiting ? presenceQueuedInterval : presenceOfflineInterval;
+  if (target.busy) return presenceInterval;
   return listed.deviceType == DeviceType.mobile ? presenceMobileInterval : presenceInterval;
 }
 
@@ -111,8 +130,33 @@ bool presenceDue(PresenceTarget target, DateTime? lastAsked, DateTime now, {bool
   return now.difference(lastAsked) >= presenceIntervalFor(target, waiting: waiting) - const Duration(seconds: 2);
 }
 
+/// What to ask [target] this round: all its addresses when [presenceDue]; otherwise, for an offline device whose LAN addresses
+/// were last asked at least [presenceOfflineLanInterval] ago ([lastAskedLan]), only those; otherwise nothing (null). `all` tells
+/// which of the two it is.
+({PresenceTarget target, bool all})? presenceAsk(
+  PresenceTarget target, {
+  required DateTime? lastAsked,
+  required DateTime? lastAskedLan,
+  required DateTime now,
+  bool force = false,
+  bool waiting = false,
+}) {
+  if (presenceDue(target, lastAsked, now, force: force, waiting: waiting)) return (target: target, all: true);
+  if (target.listed != null) return null;
+  if (lastAskedLan != null && now.difference(lastAskedLan) < presenceOfflineLanInterval - const Duration(seconds: 2)) return null;
+  final lan = [
+    for (final a in target.addresses)
+      if (!isTailscaleIp(a.ip)) a,
+  ];
+  if (lan.isEmpty) return null;
+  return (
+    target: PresenceTarget(fingerprint: target.fingerprint, https: target.https, addresses: lan, listed: null, busy: target.busy),
+    all: false,
+  );
+}
+
 /// Devices and addresses that may be asked this round: only "my devices" (online ones at their current address, plus their other
-/// remembered addresses). Devices with an active transfer are skipped.
+/// remembered addresses). Devices with an active transfer ([busy]) are marked as such.
 List<PresenceTarget> presenceTargets({
   required Iterable<Device> nearby,
   required List<FavoriteDevice> favorites,
@@ -135,10 +179,11 @@ List<PresenceTarget> presenceTargets({
     ];
   }
 
-  final done = <String>{...busy};
+  final done = <String>{};
   final targets = <PresenceTarget>[];
   for (final f in favorites) {
     if (!done.add(f.fingerprint)) continue;
+    final inTransfer = busy.contains(f.fingerprint);
     final d = nearby.firstWhereOrNull((d) => d.fingerprint == f.fingerprint && d.ip != null);
     if (d != null) {
       targets.add(
@@ -147,13 +192,14 @@ List<PresenceTarget> presenceTargets({
           https: d.https,
           addresses: unique([(ip: d.ip!, port: d.port), ...known(f.fingerprint)]),
           listed: d,
+          busy: inTransfer,
         ),
       );
       continue;
     }
     final addresses = unique(known(f.fingerprint));
     if (addresses.isEmpty) continue;
-    targets.add(PresenceTarget(fingerprint: f.fingerprint, https: https, addresses: addresses, listed: null));
+    targets.add(PresenceTarget(fingerprint: f.fingerprint, https: https, addresses: addresses, listed: null, busy: inTransfer));
   }
   return targets;
 }
@@ -192,11 +238,11 @@ Future<Device?> probeAllAddresses(PresenceTarget target, PresenceProbe probe) as
   return pick(await Future.wait([for (final a in target.addresses) ask(a)]));
 }
 
-/// Checks one device: an online one that doesn't answer is asked again after [retryDelay]; an offline one is asked once
-/// (it will be asked again in a later round)
+/// Checks one device: an online one that doesn't answer is asked again after [retryDelay]; an offline one, or one in a transfer
+/// (it isn't marked offline anyway), is asked once (it will be asked again in a later round)
 Future<Device?> checkPresence(PresenceTarget target, PresenceProbe probe, {Duration retryDelay = presenceRetryDelay}) async {
   final first = await probeAllAddresses(target, probe);
-  if (first != null || target.listed == null) return first;
+  if (first != null || target.listed == null || target.busy) return first;
   await Future<void>.delayed(retryDelay);
   return probeAllAddresses(target, probe);
 }
@@ -214,8 +260,9 @@ class CheckPresenceAction extends AsyncGlobalAction {
 
   static bool _running = false;
 
-  /// When each device (by fingerprint) was last asked
+  /// When each device (by fingerprint) was last asked at all its addresses, and at its LAN addresses
   static final _lastAsked = <String, DateTime>{};
+  static final _lastAskedLan = <String, DateTime>{};
 
   @override
   Future<void> reduce() async {
@@ -232,17 +279,29 @@ class CheckPresenceAction extends AsyncGlobalAction {
     final since = DateTime.now();
     final settings = ref.read(settingsProvider);
     final queued = ref.read(sendQueueProvider).map((e) => e.targetFingerprint).toSet();
-    final targets = presenceTargets(
-      nearby: ref.read(nearbyDevicesProvider).devices.values,
-      favorites: ref.read(favoritesProvider),
-      paired: ref.read(pairedDevicesProvider),
-      https: settings.https,
-      busy: busyFingerprints(ref.read(sendProvider).values, ref.read(serverProvider)?.session),
-    ).where((t) => presenceDue(t, _lastAsked[t.fingerprint], since, force: force, waiting: queued.contains(t.fingerprint))).toList();
-    if (targets.isEmpty) return;
-    for (final t in targets) {
-      _lastAsked[t.fingerprint] = since;
+    final asks = [
+      for (final t in presenceTargets(
+        nearby: ref.read(nearbyDevicesProvider).devices.values,
+        favorites: ref.read(favoritesProvider),
+        paired: ref.read(pairedDevicesProvider),
+        https: settings.https,
+        busy: busyFingerprints(ref.read(sendProvider).values, ref.read(serverProvider)?.session),
+      ))
+        ?presenceAsk(
+          t,
+          lastAsked: _lastAsked[t.fingerprint],
+          lastAskedLan: _lastAskedLan[t.fingerprint],
+          now: since,
+          force: force,
+          waiting: queued.contains(t.fingerprint),
+        ),
+    ];
+    if (asks.isEmpty) return;
+    for (final ask in asks) {
+      _lastAskedLan[ask.target.fingerprint] = since;
+      if (ask.all) _lastAsked[ask.target.fingerprint] = since;
     }
+    final targets = [for (final ask in asks) ask.target];
 
     final http = ref.read(httpProvider);
     final pinned = _pinnedClients[http] ??= {};
@@ -265,7 +324,7 @@ class CheckPresenceAction extends AsyncGlobalAction {
   void _apply(PresenceTarget t, Device? found, DateTime since) {
     final listed = t.listed;
     if (found == null) {
-      if (listed == null) return;
+      if (listed == null || t.busy) return;
       _logger.info('${listed.alias} (${listed.ip}) did not answer twice: offline');
       ref.redux(nearbyDevicesProvider).dispatch(RemoveUnreachableDeviceAction(fingerprint: t.fingerprint, since: since));
       return;

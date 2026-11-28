@@ -15,6 +15,7 @@ import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/network/shareme_presence.dart';
+import 'package:localsend_app/provider/network/shareme_reconnect_wake.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/shareme_update_provider.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' show listenPendingActionAndroid, takePendingActionAndroid;
@@ -76,6 +77,7 @@ class _HomePageState extends State<HomePage> with Refena {
   bool _tabReady = false;
   AppLifecycleListener? _lifecycle;
   StreamSubscription<NotifierEvent<NetworkState>>? _networkWatch;
+  StreamSubscription<String?>? _wakeWatch;
   Timer? _rescanSoon;
   final List<Timer> _rescanLater = [];
   Timer? _presence;
@@ -101,6 +103,8 @@ class _HomePageState extends State<HomePage> with Refena {
       // Upstream doesn't watch network changes on the PC (Windows) anyway (LocalSend #12, #78), so this only matters on phones.
       _networkWatch = ref.stream(localIpProvider).listen((event) {
         if (!localIpsChanged(event.prev, event.next)) return;
+        // Shuttle: an interrupted send waiting to continue tries again right away, and so do the presence checks below
+        ref.read(reconnectWakeProvider).networkChanged();
         _rescanSoon?.cancel();
         for (final timer in _rescanLater) {
           timer.cancel();
@@ -120,6 +124,10 @@ class _HomePageState extends State<HomePage> with Refena {
           );
         }
       });
+      // Shuttle: after a network change, ask "my devices" right away and at the follow-up times (shareme_reconnect_wake.dart):
+      // one that can be reached again shows up (and gets what waits for it in the queue) without waiting up to a minute for
+      // its next turn. Phones only while Shuttle is in the foreground, as always.
+      _wakeWatch = ref.read(reconnectWakeProvider).wakes.where((fingerprint) => fingerprint == null).listen((_) => _checkPresence(force: true));
       _tabReady = true;
       ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(widget.initialTab));
       await postInit(context, ref, widget.appStart);
@@ -155,6 +163,7 @@ class _HomePageState extends State<HomePage> with Refena {
   void dispose() {
     _presence?.cancel();
     unawaited(_networkWatch?.cancel());
+    unawaited(_wakeWatch?.cancel());
     _rescanSoon?.cancel();
     for (final timer in _rescanLater) {
       timer.cancel();

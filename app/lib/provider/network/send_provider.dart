@@ -14,6 +14,7 @@ import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/http_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart' show isInsecureTrustedDevice;
+import 'package:localsend_app/provider/network/shareme_reconnect_wake.dart';
 import 'package:localsend_app/provider/network/shareme_send_resume.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/send_queue_provider.dart' show QueueSendResult;
@@ -62,6 +63,53 @@ enum _ContinueOutcome {
 
   /// Declined or canceled: give up (the files are marked failed).
   stop,
+}
+
+/// Shuttle: why the wait before an attempt to continue ended.
+enum _WaitEnd {
+  /// Its delay ([continueDelays]) was over.
+  time,
+
+  /// This device's network changed (see [ReconnectWake]).
+  network,
+
+  /// The receiver was confirmed again (it announced itself, answered or asked us).
+  receiver,
+}
+
+/// Shuttle: the waits between the attempts to continue a send, cut short by [ReconnectWake]. A wake that comes while an attempt
+/// is running ends the next wait at once, so a wake is never missed.
+class _ContinueWait {
+  late final StreamSubscription<String?> _subscription;
+  _WaitEnd? _pending;
+  Completer<void>? _waiting;
+
+  _ContinueWait(Stream<String?> wakes, String receiver) {
+    _subscription = wakes.listen((fingerprint) {
+      if (fingerprint != null && fingerprint != receiver) return;
+      // A network change counts for more: the attempts start over after it
+      _pending = fingerprint == null ? _WaitEnd.network : (_pending ?? _WaitEnd.receiver);
+      final waiting = _waiting;
+      if (waiting != null && !waiting.isCompleted) waiting.complete();
+    });
+  }
+
+  Future<_WaitEnd> wait(Duration delay) async {
+    if (_pending == null && delay > Duration.zero) {
+      final waiting = _waiting = Completer<void>();
+      final timer = Timer(delay, () {
+        if (!waiting.isCompleted) waiting.complete();
+      });
+      await waiting.future;
+      timer.cancel();
+      _waiting = null;
+    }
+    final end = _pending ?? _WaitEnd.time;
+    _pending = null;
+    return end;
+  }
+
+  Future<void> close() => _subscription.cancel();
 }
 
 final sendProvider = NotifierProvider<SendNotifier, Map<String, SendSessionState>>((ref) {
@@ -920,51 +968,72 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
   /// receiver, which keeps what arrived (resume). Tries a few times ([continueDelays]); a new round starts whenever an
   /// attempt got further. When the attempts are over, "Continue sending" is offered. Returns when the files are done,
   /// the attempts are over, or the session was canceled.
+  ///
+  /// A wait ends early when this device's network changes or the receiver is confirmed again ([ReconnectWake]): such an
+  /// attempt doesn't use up one of the delays, and after a network change they start over (the connection may only have
+  /// come back now).
   Future<void> _continueAfterLostConnection(String sessionId, {bool immediate = false}) async {
-    var attempt = 0;
-    var sentBefore = _sentBytes(sessionId);
-    final resumeNotifier = ref.notifier(sendResumeProvider);
-    while (true) {
-      final session = state[sessionId];
-      if (session == null || session.status != SessionStatus.sending) return;
-      final unfinished = _unfinishedFiles(session);
-      if (unfinished.isEmpty) {
+    final receiver = state[sessionId]?.target.fingerprint;
+    if (receiver == null) return;
+    final waits = _ContinueWait(ref.read(reconnectWakeProvider).wakes, receiver);
+    try {
+      var attempt = 0;
+      var skipWait = immediate;
+      var sentBefore = _sentBytes(sessionId);
+      final resumeNotifier = ref.notifier(sendResumeProvider);
+      while (true) {
+        final session = state[sessionId];
+        if (session == null || session.status != SessionStatus.sending) return;
+        final unfinished = _unfinishedFiles(session);
+        if (unfinished.isEmpty) {
+          resumeNotifier.update(sessionId, (r) => r.reconnectAttempt = null);
+          return;
+        }
+        if (attempt >= continueDelays.length) {
+          _logger.info('Could not continue $sessionId in time, offering "Continue sending"');
+          resumeNotifier.update(sessionId, (r) {
+            r.reconnectAttempt = null;
+            r.canContinue = true;
+            r.interrupted.addAll(unfinished.map((f) => f.file.id));
+          });
+          _failFiles(sessionId, unfinished, null);
+          return;
+        }
+
+        resumeNotifier.update(sessionId, (r) => r.reconnectAttempt = attempt + 1);
+        final end = await waits.wait(skipWait ? Duration.zero : continueDelays[attempt]);
+        skipWait = false;
+        switch (end) {
+          case _WaitEnd.time:
+            attempt++;
+          case _WaitEnd.network:
+            _logger.info('Continuing $sessionId: the network changed, trying now');
+            attempt = 0;
+          case _WaitEnd.receiver:
+            _logger.info('Continuing $sessionId: the receiver is back, trying now');
+        }
+        if (state[sessionId]?.status != SessionStatus.sending) return; // canceled meanwhile
+
+        final outcome = await _prepareContinuation(sessionId, unfinished);
+        if (outcome == _ContinueOutcome.retry) continue;
         resumeNotifier.update(sessionId, (r) => r.reconnectAttempt = null);
-        return;
+        if (outcome == _ContinueOutcome.stop) return;
+
+        final accepted = state[sessionId];
+        if (accepted == null) return;
+        final connectionLost = await _sendFiles(
+          sessionId: sessionId,
+          files: [for (final f in unfinished) accepted.files[f.file.id]!],
+        );
+        if (!connectionLost) return;
+
+        // Lost again: a new round of attempts, as long as this one got further
+        final sentNow = _sentBytes(sessionId);
+        if (sentNow > sentBefore) attempt = 0;
+        sentBefore = sentNow;
       }
-      if (attempt >= continueDelays.length) {
-        _logger.info('Could not continue $sessionId in time, offering "Continue sending"');
-        resumeNotifier.update(sessionId, (r) {
-          r.reconnectAttempt = null;
-          r.canContinue = true;
-          r.interrupted.addAll(unfinished.map((f) => f.file.id));
-        });
-        _failFiles(sessionId, unfinished, null);
-        return;
-      }
-
-      resumeNotifier.update(sessionId, (r) => r.reconnectAttempt = attempt + 1);
-      await Future<void>.delayed(immediate && attempt == 0 ? Duration.zero : continueDelays[attempt]);
-      attempt++;
-      if (state[sessionId]?.status != SessionStatus.sending) return; // canceled meanwhile
-
-      final outcome = await _prepareContinuation(sessionId, unfinished);
-      if (outcome == _ContinueOutcome.retry) continue;
-      resumeNotifier.update(sessionId, (r) => r.reconnectAttempt = null);
-      if (outcome == _ContinueOutcome.stop) return;
-
-      final accepted = state[sessionId];
-      if (accepted == null) return;
-      final connectionLost = await _sendFiles(
-        sessionId: sessionId,
-        files: [for (final f in unfinished) accepted.files[f.file.id]!],
-      );
-      if (!connectionLost) return;
-
-      // Lost again: a new round of attempts, as long as this one got further
-      final sentNow = _sentBytes(sessionId);
-      if (sentNow > sentBefore) attempt = 0;
-      sentBefore = sentNow;
+    } finally {
+      await waits.close();
     }
   }
 

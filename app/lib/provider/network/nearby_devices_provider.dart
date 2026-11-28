@@ -5,6 +5,7 @@ import 'package:localsend_app/model/persistence/favorite_device.dart';
 import 'package:localsend_app/model/state/nearby_devices_state.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/logging/discovery_logs_provider.dart';
+import 'package:localsend_app/provider/network/shareme_reconnect_wake.dart';
 import 'package:localsend_app/provider/paired_devices_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/shareme_pairing/pair_crypto.dart' show isTailscaleIp;
@@ -24,6 +25,7 @@ final nearbyDevicesProvider = ReduxProvider<NearbyDevicesService, NearbyDevicesS
     discoveryLogs: ref.notifier(discoveryLoggerProvider),
     settingsService: ref.notifier(settingsProvider),
     pairedDevices: ref.notifier(pairedDevicesProvider),
+    reconnectWake: ref.read(reconnectWakeProvider),
   );
 });
 
@@ -33,6 +35,7 @@ class NearbyDevicesService extends ReduxNotifier<NearbyDevicesState> {
   final DiscoveryLogger _discoveryLogger;
   final SettingsService _settingsService;
   final PairedDevicesService _pairedDevices;
+  final ReconnectWake _reconnectWake;
 
   NearbyDevicesService({
     required IsolateController isolateController,
@@ -40,11 +43,13 @@ class NearbyDevicesService extends ReduxNotifier<NearbyDevicesState> {
     required DiscoveryLogger discoveryLogs,
     required SettingsService settingsService,
     required PairedDevicesService pairedDevices,
+    required ReconnectWake reconnectWake,
   }) : _discoveryLogger = discoveryLogs,
        _isolateController = isolateController,
        _favoriteService = favoriteService,
        _settingsService = settingsService,
-       _pairedDevices = pairedDevices;
+       _pairedDevices = pairedDevices,
+       _reconnectWake = reconnectWake;
 
   @override
   NearbyDevicesState init() => const NearbyDevicesState(
@@ -186,6 +191,8 @@ class RegisterDeviceAction extends AsyncReduxAction<NearbyDevicesService, Nearby
     final now = DateTime.now();
     _confirmedAt['${device.fingerprint}@${device.ip}'] = now;
     _lastConfirmed[device.fingerprint] = now;
+    // Shuttle: an attempt to continue a send to it that is waiting may try now (shareme_reconnect_wake.dart)
+    notifier._reconnectWake.deviceConfirmed(device.fingerprint);
     return state.copyWith(
       devices: {...state.devices}
         ..update(
