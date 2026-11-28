@@ -212,6 +212,8 @@
       "clipboardLink": "There is a link on your clipboard",
       "clipboardText": "There is text on your clipboard",
       "paste": "Paste",
+      "longText": "Long text · {size}",
+      "remove": "Remove",
       "hint": "Type the text or link to send",
       "sendTo": "Send to",
       "send": "Send",

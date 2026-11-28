@@ -202,6 +202,8 @@
       "clipboardLink": "剪贴板里有一个链接",
       "clipboardText": "剪贴板里有一段文字",
       "paste": "粘贴",
+      "longText": "长文字 · {size}",
+      "remove": "移除",
       "hint": "输入要发送的文字或链接",
       "sendTo": "发给",
       "send": "发送",

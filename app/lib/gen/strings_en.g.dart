@@ -1577,6 +1577,12 @@ class Translations$shareme$text$en {
   /// en: 'Paste'
   String get paste => 'Paste';
 
+  /// en: 'Long text · {size}'
+  String longText({required Object size}) => 'Long text · ${size}';
+
+  /// en: 'Remove'
+  String get remove => 'Remove';
+
   /// en: 'Type the text or link to send'
   String get hint => 'Type the text or link to send';
 

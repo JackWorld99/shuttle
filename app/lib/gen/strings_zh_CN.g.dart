@@ -1305,6 +1305,10 @@ class Translations$shareme$text$zh_CN extends Translations$shareme$text$en {
   @override
   String get paste => '粘贴';
   @override
+  String longText({required Object size}) => '长文字 · ${size}';
+  @override
+  String get remove => '移除';
+  @override
   String get hint => '输入要发送的文字或链接';
   @override
   String get sendTo => '发给';

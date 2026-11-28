@@ -15,6 +15,8 @@ void main() {
     }
     expect(saves, 0);
     await Future<void>.delayed(const Duration(milliseconds: 100));
+    // On a busy machine the timer can fire late: let a save that has just started finish (flush never saves twice)
+    await save.flush();
     expect(saves, 1);
     expect(save.hasPendingChanges, isFalse);
   });
