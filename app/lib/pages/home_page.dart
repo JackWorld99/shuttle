@@ -26,6 +26,7 @@ import 'package:localsend_app/widget/shareme/ambient.dart';
 import 'package:localsend_app/widget/shareme/desktop_layout.dart';
 import 'package:localsend_app/widget/shareme/motion.dart';
 import 'package:localsend_app/widget/shareme/warm_up.dart';
+import 'package:localsend_isolates/model/device.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
@@ -77,7 +78,7 @@ class _HomePageState extends State<HomePage> with Refena {
   bool _tabReady = false;
   AppLifecycleListener? _lifecycle;
   StreamSubscription<NotifierEvent<NetworkState>>? _networkWatch;
-  StreamSubscription<String?>? _wakeWatch;
+  StreamSubscription<Device?>? _wakeWatch;
   Timer? _rescanSoon;
   final List<Timer> _rescanLater = [];
   Timer? _presence;
@@ -127,7 +128,7 @@ class _HomePageState extends State<HomePage> with Refena {
       // Shuttle: after a network change, ask "my devices" right away and at the follow-up times (shareme_reconnect_wake.dart):
       // one that can be reached again shows up (and gets what waits for it in the queue) without waiting up to a minute for
       // its next turn. Phones only while Shuttle is in the foreground, as always.
-      _wakeWatch = ref.read(reconnectWakeProvider).wakes.where((fingerprint) => fingerprint == null).listen((_) => _checkPresence(force: true));
+      _wakeWatch = ref.read(reconnectWakeProvider).wakes.where((device) => device == null).listen((_) => _checkPresence(force: true));
       _tabReady = true;
       ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(widget.initialTab));
       await postInit(context, ref, widget.appStart);

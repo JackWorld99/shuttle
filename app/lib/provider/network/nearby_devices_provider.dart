@@ -191,8 +191,8 @@ class RegisterDeviceAction extends AsyncReduxAction<NearbyDevicesService, Nearby
     final now = DateTime.now();
     _confirmedAt['${device.fingerprint}@${device.ip}'] = now;
     _lastConfirmed[device.fingerprint] = now;
-    // Shuttle: an attempt to continue a send to it that is waiting may try now (shareme_reconnect_wake.dart)
-    notifier._reconnectWake.deviceConfirmed(device.fingerprint);
+    // Shuttle: an attempt to continue a send to it that is waiting may try now, at this address (shareme_reconnect_wake.dart)
+    notifier._reconnectWake.deviceConfirmed(device);
     return state.copyWith(
       devices: {...state.devices}
         ..update(

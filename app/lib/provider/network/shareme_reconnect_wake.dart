@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:localsend_isolates/model/device.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
 // Shuttle: "try again now" for whatever waits until a device can be reached: the attempts to continue an interrupted send
@@ -11,7 +12,10 @@ import 'package:refena_flutter/refena_flutter.dart';
 // (every minute for an offline device with queued items, 5 minutes otherwise) then cost 1 to 5 minutes. So the waits end early:
 // - when this device's addresses change (Wi-Fi back, another network, Tailscale up or down): right away and again at
 //   [networkWakeTimes], because connections often only get through some seconds after the address is there;
-// - when a device is confirmed again (it announced itself, answered, or asked us): for that device, right away.
+// - when a device is confirmed again (it announced itself, answered, or asked us): for that device, right away, at the address
+//   it was just confirmed at. A transfer that lost its connection continues there, so it also follows a device that moved
+//   (left the Wi-Fi for mobile data and Tailscale, or got a new LAN address) instead of retrying the old address until
+//   "Continue sending" is offered.
 
 /// After this device's addresses changed, everything waiting is woken at these times (counted from the change)
 const networkWakeTimes = [Duration.zero, Duration(seconds: 5), Duration(seconds: 15), Duration(seconds: 30)];
@@ -24,12 +28,12 @@ class ReconnectWake {
 
   ReconnectWake({this.times = networkWakeTimes});
 
-  final _wakes = StreamController<String?>.broadcast();
+  final _wakes = StreamController<Device?>.broadcast();
   final _timers = <Timer>[];
 
-  /// `null`: this device's network changed, so every device may be reachable again; otherwise the fingerprint of a device
-  /// that was just confirmed again
-  Stream<String?> get wakes => _wakes.stream;
+  /// `null`: this device's network changed, so every device may be reachable again; otherwise a device that was just confirmed
+  /// again, with the address it was confirmed at
+  Stream<Device?> get wakes => _wakes.stream;
 
   /// This device's addresses changed: wakes now and at the other [times]; a new change starts them over
   void networkChanged() {
@@ -46,6 +50,6 @@ class ReconnectWake {
     }
   }
 
-  /// [fingerprint] was confirmed again: whatever waits for it may try now
-  void deviceConfirmed(String fingerprint) => _wakes.add(fingerprint);
+  /// [device] was confirmed again at its address ([Device.ip]): whatever waits for it may try now, there
+  void deviceConfirmed(Device device) => _wakes.add(device);
 }

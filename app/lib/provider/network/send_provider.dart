@@ -21,6 +21,7 @@ import 'package:localsend_app/provider/send_queue_provider.dart' show QueueSendR
 import 'package:localsend_app/provider/sent_history_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/message_preview.dart';
+import 'package:localsend_app/util/shareme_pairing/pair_crypto.dart' show isTailscaleIp;
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/dialogs/pin_dialog.dart';
 import 'package:localsend_isolates/isolate.dart';
@@ -78,20 +79,35 @@ enum _WaitEnd {
 }
 
 /// Shuttle: the waits between the attempts to continue a send, cut short by [ReconnectWake]. A wake that comes while an attempt
-/// is running ends the next wait at once, so a wake is never missed.
+/// is running ends the next wait at once, so a wake is never missed. Also remembers where the receiver was confirmed last
+/// ([takeConfirmed]).
 class _ContinueWait {
-  late final StreamSubscription<String?> _subscription;
+  late final StreamSubscription<Device?> _subscription;
   _WaitEnd? _pending;
   Completer<void>? _waiting;
+  Device? _confirmed;
 
-  _ContinueWait(Stream<String?> wakes, String receiver) {
-    _subscription = wakes.listen((fingerprint) {
-      if (fingerprint != null && fingerprint != receiver) return;
+  /// [receiver]: its fingerprint; [https]: whether the session is encrypted (a confirmation without encryption is not followed)
+  _ContinueWait(Stream<Device?> wakes, String receiver, {required bool https}) {
+    _subscription = wakes.listen((device) {
+      if (device != null && device.fingerprint != receiver) return;
       // A network change counts for more: the attempts start over after it
-      _pending = fingerprint == null ? _WaitEnd.network : (_pending ?? _WaitEnd.receiver);
+      _pending = device == null ? _WaitEnd.network : (_pending ?? _WaitEnd.receiver);
+      if (device != null && device.ip != null && device.https == https) {
+        // When it answers at several addresses at once (LAN and Tailscale), keep the LAN one: it is faster
+        final kept = _confirmed;
+        if (kept == null || isTailscaleIp(kept.ip!) || !isTailscaleIp(device.ip!)) _confirmed = device;
+      }
       final waiting = _waiting;
       if (waiting != null && !waiting.isCompleted) waiting.complete();
     });
+  }
+
+  /// The receiver as it was last confirmed (at the address it answered or asked from), once; null if not confirmed since
+  Device? takeConfirmed() {
+    final confirmed = _confirmed;
+    _confirmed = null;
+    return confirmed;
   }
 
   Future<_WaitEnd> wait(Duration delay) async {
@@ -973,9 +989,9 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
   /// attempt doesn't use up one of the delays, and after a network change they start over (the connection may only have
   /// come back now).
   Future<void> _continueAfterLostConnection(String sessionId, {bool immediate = false}) async {
-    final receiver = state[sessionId]?.target.fingerprint;
+    final receiver = state[sessionId]?.target;
     if (receiver == null) return;
-    final waits = _ContinueWait(ref.read(reconnectWakeProvider).wakes, receiver);
+    final waits = _ContinueWait(ref.read(reconnectWakeProvider).wakes, receiver.fingerprint, https: receiver.https);
     try {
       var attempt = 0;
       var skipWait = immediate;
@@ -1013,6 +1029,8 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
             _logger.info('Continuing $sessionId: the receiver is back, trying now');
         }
         if (state[sessionId]?.status != SessionStatus.sending) return; // canceled meanwhile
+        final confirmed = waits.takeConfirmed();
+        if (confirmed != null) _followReceiver(sessionId, confirmed);
 
         final outcome = await _prepareContinuation(sessionId, unfinished);
         if (outcome == _ContinueOutcome.retry) continue;
@@ -1035,6 +1053,24 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     } finally {
       await waits.close();
     }
+  }
+
+  /// Shuttle: the receiver of [sessionId] was confirmed again at [confirmed]'s address: continue there. It may have moved since
+  /// the connection was lost (left the Wi-Fi for mobile data and Tailscale, got a new LAN address), and retrying the old address
+  /// would only fail until "Continue sending" is offered. Same device only, and never from an encrypted to an unencrypted
+  /// connection; the connection stays pinned to its certificate, so another device at that address can't take over.
+  void _followReceiver(String sessionId, Device confirmed) {
+    final target = state[sessionId]?.target;
+    final ip = confirmed.ip;
+    if (target == null || ip == null || confirmed.fingerprint != target.fingerprint || confirmed.https != target.https) return;
+    if (ip == target.ip && confirmed.port == target.port) return;
+    _logger.info('Continuing $sessionId: the receiver is now at $ip');
+    state = state.updateSession(
+      sessionId: sessionId,
+      state: (s) => s?.copyWith(
+        target: s.target.copyWith(ip: ip, port: confirmed.port, channels: confirmed.channels),
+      ),
+    );
   }
 
   /// Shuttle: asks the receiver to continue [files] of [sessionId] in a new session, naming the old one so it can

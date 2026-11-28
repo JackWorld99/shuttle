@@ -70,6 +70,9 @@ class _Receiver extends Fake implements RsHttpClient {
   final List<FutureOr<PrepareUploadResult> Function(PrepareUploadRequestDto payload)> answers;
   final requests = <PrepareUploadRequestDto>[];
 
+  /// The address each request went to
+  final ips = <String>[];
+
   _Receiver(this.answers);
 
   @override
@@ -83,6 +86,7 @@ class _Receiver extends Fake implements RsHttpClient {
     required RsCancellationToken cancelToken,
   }) async {
     requests.add(payload);
+    ips.add(ip);
     if (requests.length > answers.length) throw StateError('unexpected prepare-upload #${requests.length}');
     return answers[requests.length - 1](payload);
   }
@@ -405,10 +409,10 @@ void main() {
       final sending = sendFile(ref);
 
       await _until(() => reconnecting(ref));
-      ref.read(reconnectWakeProvider).deviceConfirmed('someone-else');
+      ref.read(reconnectWakeProvider).deviceConfirmed(_createDevice(fingerprint: 'someone-else'));
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(receiver.requests, hasLength(1));
-      ref.read(reconnectWakeProvider).deviceConfirmed('target');
+      ref.read(reconnectWakeProvider).deviceConfirmed(_createDevice(fingerprint: 'target'));
       await sending.timeout(const Duration(seconds: 5));
 
       expect(receiver.requests, hasLength(2));
@@ -453,12 +457,59 @@ void main() {
       await _until(() => receiver.requests.length == 2);
       ref.read(reconnectWakeProvider).networkChanged();
       await _until(() => receiver.requests.length == 4);
-      ref.read(reconnectWakeProvider).deviceConfirmed('target');
+      ref.read(reconnectWakeProvider).deviceConfirmed(_createDevice(fingerprint: 'target'));
       await sending.timeout(const Duration(seconds: 5));
 
       expect(receiver.requests, hasLength(5));
       expect(uploads().last.files.single.resumeOffset, 600);
       expect(ref.read(sendProvider), isEmpty);
+    });
+
+    test('the receiver confirmed at another address (left the Wi-Fi, now over Tailscale): the file continues there', () async {
+      continueDelays = const [longWait, longWait, longWait];
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        (payload) => _accepted('remote-2', 'file-1', 'token-2', 600),
+      ]);
+      uploadScripts = [lost, finished];
+      final ref = container(receiver);
+      final sending = sendFile(ref);
+
+      await _until(() => reconnecting(ref));
+      ref.read(reconnectWakeProvider).deviceConfirmed(_createDevice(fingerprint: 'target', ip: '100.64.0.9'));
+      await sending.timeout(const Duration(seconds: 5));
+
+      expect(receiver.ips, ['192.168.1.2', '100.64.0.9']);
+      expect(receiver.requests[1].shuttleResume?.resumeOf, 'remote-1');
+      expect(uploads().last.device.ip, '100.64.0.9', reason: 'the upload goes to the new address too');
+      expect(uploads().last.files.single.resumeOffset, 600);
+    });
+
+    test('answering at the LAN and over Tailscale at once: it continues on the LAN; never from encrypted to unencrypted', () async {
+      // All three confirmations arrive while an attempt is still running, so their order can't race the next attempt
+      continueDelays = const [Duration.zero, longWait, longWait];
+      final firstTry = Completer<PrepareUploadResult>();
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        (payload) => firstTry.future,
+        (payload) => _accepted('remote-2', 'file-1', 'token-2', 600),
+      ]);
+      uploadScripts = [lost, finished];
+      final ref = container(receiver);
+      final sending = sendFile(ref);
+
+      await _until(() => receiver.requests.length == 2);
+      final wake = ref.read(reconnectWakeProvider);
+      wake.deviceConfirmed(_createDevice(fingerprint: 'target', ip: '192.168.1.20'));
+      wake.deviceConfirmed(_createDevice(fingerprint: 'target', ip: '100.64.0.9'));
+      wake.deviceConfirmed(_createDevice(fingerprint: 'target', ip: '192.168.7.7', https: false));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      firstTry.completeError(const RsHttpClientError.reqwest('network unreachable'));
+      await sending.timeout(const Duration(seconds: 5));
+
+      expect(receiver.ips, ['192.168.1.2', '192.168.1.2', '192.168.1.20']);
+      expect(uploads().last.device.ip, '192.168.1.20');
+      expect(uploads().last.device.https, isTrue);
     });
   });
 
@@ -520,18 +571,18 @@ Future<void> _until(bool Function() done) async {
   }
 }
 
-Device _createDevice({required String fingerprint}) {
+Device _createDevice({required String fingerprint, String ip = '192.168.1.2', bool https = true}) {
   return Device(
     signalingId: null,
-    ip: '192.168.1.2',
+    ip: ip,
     version: '2.1',
     port: 53317,
-    https: true,
+    https: https,
     fingerprint: fingerprint,
     alias: 'Nice Banana',
     deviceModel: 'Pixel',
     deviceType: DeviceType.mobile,
     download: false,
-    channels: [HttpChannel(host: '192.168.1.2', port: 53317, https: true)],
+    channels: [HttpChannel(host: ip, port: 53317, https: https)],
   );
 }
