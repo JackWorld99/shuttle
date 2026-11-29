@@ -1134,6 +1134,31 @@ class Translations$shareme$home$en {
   /// en: 'Verify this device'
   String get verifyDevice => 'Verify this device';
 
+  /// en: 'Enter its address'
+  String get enterAddress => 'Enter its address';
+
+  /// en: 'Address of {name}'
+  String addressTitle({required Object name}) => 'Address of ${name}';
+
+  /// en: 'e.g. 192.168.0.11'
+  String get addressHint => 'e.g. 192.168.0.11';
+
+  /// en: 'For when it can't be found: its Tailscale address (shown in its Shuttle settings, starts with 100) or its address on the local network.'
+  String get addressHelp =>
+      'For when it can\'t be found: its Tailscale address (shown in its Shuttle settings, starts with 100) or its address on the local network.';
+
+  /// en: 'Connect'
+  String get addressConnect => 'Connect';
+
+  /// en: 'Connected to {name}'
+  String addressFound({required Object name}) => 'Connected to ${name}';
+
+  /// en: '{name} isn't at this address. Check that Shuttle is open on it and the address is right.'
+  String addressNotFound({required Object name}) => '${name} isn\'t at this address. Check that Shuttle is open on it and the address is right.';
+
+  /// en: 'Enter an IP address, e.g. 192.168.0.11'
+  String get addressInvalid => 'Enter an IP address, e.g. 192.168.0.11';
+
   /// en: '{time} left'
   String remaining({required Object time}) => '${time} left';
 

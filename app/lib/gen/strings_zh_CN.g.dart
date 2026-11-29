@@ -995,6 +995,22 @@ class Translations$shareme$home$zh_CN extends Translations$shareme$home$en {
   @override
   String get verifyDevice => '核对这台设备';
   @override
+  String get enterAddress => '输入它的地址';
+  @override
+  String addressTitle({required Object name}) => '${name} 的地址';
+  @override
+  String get addressHint => '例如 192.168.0.11';
+  @override
+  String get addressHelp => '找不到它时用：可以填它的 Tailscale 地址（在它的 Shuttle 设置里能看到，100 开头），或它在局域网里的地址。';
+  @override
+  String get addressConnect => '连接';
+  @override
+  String addressFound({required Object name}) => '已连上 ${name}';
+  @override
+  String addressNotFound({required Object name}) => '这个地址上找不到 ${name}：确认它开着 Shuttle，地址没填错。';
+  @override
+  String get addressInvalid => '请填一个 IP 地址，例如 192.168.0.11';
+  @override
   String remaining({required Object time}) => '还剩 ${time}';
   @override
   String selected({required Object n, required Object size}) => '已选 ${n} 项 · ${size}';

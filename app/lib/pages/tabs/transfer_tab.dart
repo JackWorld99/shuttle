@@ -36,6 +36,7 @@ import 'package:localsend_app/util/shareme_pairing/pair_crypto.dart' show isTail
 import 'package:localsend_app/widget/shareme/ambient.dart';
 import 'package:localsend_app/widget/shareme/confirm_remove_device.dart';
 import 'package:localsend_app/widget/shareme/desktop_layout.dart';
+import 'package:localsend_app/widget/shareme/device_address_dialog.dart';
 import 'package:localsend_app/widget/shareme/device_avatar.dart';
 import 'package:localsend_app/widget/shareme/film_strip.dart';
 import 'package:localsend_app/widget/shareme/motion.dart';
@@ -203,6 +204,14 @@ class _TransferTabState extends State<TransferTab> with Refena, SmTabState {
                 title: Text(t.shareme.home.verifyDevice),
                 onTap: () => Navigator.of(context).pop(_MenuChoice.verify),
               ),
+            // Shuttle: for one of "my devices" that isn't found on its own (device_address_dialog.dart)
+            if (favorite != null)
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+                leading: const Icon(LucideIcons.network),
+                title: Text(t.shareme.home.enterAddress),
+                onTap: () => Navigator.of(context).pop(_MenuChoice.address),
+              ),
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 24),
               leading: Icon(add ? LucideIcons.plus : LucideIcons.unlink, color: add ? null : context.sm.warn),
@@ -219,6 +228,15 @@ class _TransferTabState extends State<TransferTab> with Refena, SmTabState {
     if (result == null || !mounted) return;
     if (result == _MenuChoice.verify) {
       await context.push(verifyPage!);
+      return;
+    }
+    if (result == _MenuChoice.address) {
+      final found = await showDeviceAddressDialog(context, favorite!);
+      if (found != null && mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(t.shareme.home.addressFound(name: favorite.alias))));
+      }
       return;
     }
     if (add) {
@@ -834,7 +852,7 @@ class _MoreRow extends StatelessWidget {
   }
 }
 
-enum _MenuChoice { addOrRemove, verify }
+enum _MenuChoice { addOrRemove, verify, address }
 
 /// Device row: "avatar | name and status | trailing control"; during a transfer, a transfer block expands under the name.
 /// The status only says "Online / Online · remote / Offline"; verified devices get a small green check at the avatar's
@@ -881,6 +899,8 @@ class _DeviceRow extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       onLongPress: onLongPress,
+      // Shuttle: on the PC the device menu opens with a right click as well (holding the mouse button down isn't obvious)
+      onSecondaryTap: onLongPress,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 13, 12, 13),
         child: Row(
