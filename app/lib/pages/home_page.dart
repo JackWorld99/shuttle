@@ -101,7 +101,8 @@ class _HomePageState extends State<HomePage> with Refena {
       // PC → phone works (measured at 10 to 100 s). If the 2 s and 10 s scans both fall in that window, the PC is only found
       // via Tailscale, the list keeps showing "remote" and transfers take the slow path; and the rescan on returning to the
       // foreground never fires while the app stays in the foreground.
-      // Upstream doesn't watch network changes on the PC (Windows) anyway (LocalSend #12, #78), so this only matters on phones.
+      // Upstream doesn't watch network changes on the PC (Windows) (LocalSend #12, #78); Shuttle reads the addresses there every
+      // 30 s instead (local_ip_provider.dart), so a PC that switches networks (e.g. to a phone's USB tethering) gets here too.
       _networkWatch = ref.stream(localIpProvider).listen((event) {
         if (!localIpsChanged(event.prev, event.next)) return;
         // Shuttle: an interrupted send waiting to continue tries again right away, and so do the presence checks below

@@ -47,6 +47,14 @@ import 'package:refena_flutter/refena_flutter.dart';
 //   Tailscale an ask reaches the phone even when Shuttle isn't running there, and each one wakes its mobile radio.
 // - After this device's network changed, every device is asked again right away and 5, 15 and 30 s later
 //   (shareme_reconnect_wake.dart, home_page.dart).
+// - An offline device that answers at none of its known addresses may simply have a new one (the router gave the PC another
+//   address overnight). Normally discovery finds it again (multicast, or the subnet scan of this device's own networks), but
+//   not from behind a phone's USB tethering or hotspot: a PC connected that way could still reach the home Wi-Fi through the
+//   phone but never saw the other PC's new address, and kept showing it offline. So such a device is looked for at every
+//   address of the subnets it was last seen in ([searchMoved]): once after the app starts and after each network change (or
+//   "Refresh"), not periodically, since 254 knocks every few minutes on a network that isn't yours (a company's) could look
+//   like a port scan. Only with encryption, and each knock only accepts that device's own certificate, so nothing about this
+//   device reaches whoever else answers there.
 // - If no address answers within 5 s, ask again after 2 s; only if that fails too is the device removed from the list (shown as
 //   "offline"). A brief drop (phone Wi-Fi power saving) doesn't count.
 // - Devices with an active transfer are asked every 20 s too, but a missing answer never makes them "offline" (a slow moment in
@@ -80,6 +88,14 @@ const presenceOfflineLanInterval = Duration(seconds: 20);
 
 /// How long a single ask may go unanswered before it counts as no answer
 const presenceTimeout = Duration(seconds: 5);
+
+/// Looking for a device at every address of its last subnets ([searchMoved]): how long each knock may take, how many at
+/// once, at most how many subnets per device, and the least time between two searches for one device (network changes wake
+/// the presence check at 0, 5, 15 and 30 s: this searches at 0 and 30 s)
+const movedSearchTimeout = Duration(seconds: 2);
+const movedSearchParallel = 32;
+const movedSearchMaxSubnets = 3;
+const movedSearchCooldown = Duration(seconds: 25);
 
 /// Delay before asking again after the first missing answer
 const presenceRetryDelay = Duration(seconds: 2);
@@ -247,9 +263,67 @@ Future<Device?> checkPresence(PresenceTarget target, PresenceProbe probe, {Durat
   return probeAllAddresses(target, probe);
 }
 
+/// The /24 subnets ("192.168.0") of [target]'s private LAN addresses, in order, at most [movedSearchMaxSubnets]. Tailscale,
+/// loopback, link-local and public addresses are left out: only a LAN the device was on is searched.
+List<String> movedSearchSubnets(PresenceTarget target) {
+  final subnets = <String>[];
+  for (final a in target.addresses) {
+    final parts = a.ip.split('.');
+    if (parts.length != 4) continue;
+    final n = parts.map(int.tryParse).toList();
+    if (n.any((x) => x == null || x < 0 || x > 255)) continue;
+    final x = n[0]!;
+    final y = n[1]!;
+    final private = x == 10 || (x == 172 && y >= 16 && y <= 31) || (x == 192 && y == 168);
+    if (!private) continue;
+    final subnet = parts.take(3).join('.');
+    if (!subnets.contains(subnet)) subnets.add(subnet);
+    if (subnets.length == movedSearchMaxSubnets) break;
+  }
+  return subnets;
+}
+
+/// Every address of [movedSearchSubnets] except those [target] is known by (already asked), at its port
+List<PresenceAddress> movedSearchAddresses(PresenceTarget target) {
+  if (target.addresses.isEmpty) return const [];
+  final port = target.addresses.first.port;
+  final known = {for (final a in target.addresses) a.ip};
+  return [
+    for (final subnet in movedSearchSubnets(target))
+      for (var host = 1; host <= 254; host++)
+        if (!known.contains('$subnet.$host')) (ip: '$subnet.$host', port: port),
+  ];
+}
+
+/// Asks [addresses], [parallel] at a time, until one answers as [target] ([probe] must accept only its certificate), and
+/// returns it; null if none did
+Future<Device?> searchMoved(
+  PresenceTarget target,
+  List<PresenceAddress> addresses,
+  PresenceProbe probe, {
+  int parallel = movedSearchParallel,
+}) async {
+  Future<Device?> ask(PresenceAddress a) async {
+    try {
+      return await probe(target, a);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  for (var i = 0; i < addresses.length; i += parallel) {
+    final results = await Future.wait([for (final a in addresses.skip(i).take(parallel)) ask(a)]);
+    final found = results.whereType<Device>().firstOrNull;
+    if (found != null) return found;
+  }
+  return null;
+}
+
 /// One set of fingerprint-pinned clients per certificate identity, so they aren't rebuilt every 20 seconds (when the local
-/// certificate changes, httpProvider provides a new instance and these follow)
+/// certificate changes, httpProvider provides a new instance and these follow); and one with the shorter timeout of
+/// [searchMoved]
 final _pinnedClients = Expando<Map<String, RsHttpClient>>();
+final _searchClients = Expando<Map<String, RsHttpClient>>();
 
 /// Runs one presence round; only one round runs at a time. [presenceDue] decides per device whether it is asked this round;
 /// [force] asks every device (the phone returned to the foreground).
@@ -263,6 +337,10 @@ class CheckPresenceAction extends AsyncGlobalAction {
   /// When each device (by fingerprint) was last asked at all its addresses, and at its LAN addresses
   static final _lastAsked = <String, DateTime>{};
   static final _lastAskedLan = <String, DateTime>{};
+
+  /// When each device was last looked for in its subnets ([searchMoved]), and the searches running now
+  static final _lastSearched = <String, DateTime>{};
+  static final _searching = <String>{};
 
   @override
   Future<void> reduce() async {
@@ -317,8 +395,47 @@ class CheckPresenceAction extends AsyncGlobalAction {
     }
 
     await Future.wait([
-      for (final t in targets) checkPresence(t, probe).then((found) => _apply(t, found, since)),
+      for (final t in targets)
+        checkPresence(t, probe).then((found) {
+          _apply(t, found, since);
+          if (found == null && t.listed == null) _maybeSearch(t, since);
+        }),
     ]);
+  }
+
+  /// [t] is offline and answered at none of its known addresses: look for it in its subnets ([searchMoved]) once after the app
+  /// started and after each network change or "Refresh" ([force]), not on the regular rounds. In the background: the next
+  /// rounds go on meanwhile.
+  void _maybeSearch(PresenceTarget t, DateTime since) {
+    if (!t.https) return; // only with the certificate check, see the header
+    final last = _lastSearched[t.fingerprint];
+    if (last != null && (!force || since.difference(last) < movedSearchCooldown)) return;
+    final addresses = movedSearchAddresses(t);
+    if (addresses.isEmpty || !_searching.add(t.fingerprint)) return;
+    _lastSearched[t.fingerprint] = since;
+    final http = ref.read(httpProvider);
+    final clients = _searchClients[http] ??= {};
+    final payload = ref.read(deviceFullInfoProvider).toRegisterDto();
+    Future<Device?> knock(PresenceTarget t, PresenceAddress a) async {
+      final client = clients[t.fingerprint] ??= http.pinnedTo(t.fingerprint, timeoutMs: movedSearchTimeout.inMilliseconds);
+      final response = await client
+          .register(protocol: ProtocolType.https, ip: a.ip, port: a.port, payload: payload)
+          .timeout(movedSearchTimeout + const Duration(seconds: 1));
+      final device = response.body.toDevice(a.ip, a.port, true);
+      return device.fingerprint == t.fingerprint ? device : null;
+    }
+
+    final subnets = movedSearchSubnets(t).map((s) => '$s.0/24').join(', ');
+    _logger.info('Looking for ${t.fingerprint.substring(0, 8)} in $subnets: it answered at none of its known addresses');
+    unawaited(
+      searchMoved(t, addresses, knock)
+          .then((found) {
+            if (found == null) return;
+            _logger.info('${found.alias} found at its new address ${found.ip}');
+            _apply(t, found, since);
+          })
+          .whenComplete(() => _searching.remove(t.fingerprint)),
+    );
   }
 
   void _apply(PresenceTarget t, Device? found, DateTime since) {

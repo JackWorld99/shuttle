@@ -29,6 +29,12 @@ StreamSubscription? _subscription;
 const _refetchDelays = [Duration(seconds: 2), Duration(seconds: 5), Duration(seconds: 10)];
 final _refetchTimers = <Timer>[];
 
+/// Shuttle: Windows gets no connectivity events here (LocalSend left them out there, issues #12 and #78), so a PC never
+/// noticed that it changed networks (plugged into a phone's USB tethering, another Wi-Fi): devices weren't looked for again and
+/// waiting transfers didn't retry (home_page.dart reacts to changed addresses). The addresses are read again every 30 s instead.
+const _windowsPollInterval = Duration(seconds: 30);
+Timer? _windowsPoll;
+
 /// Shuttle: whether the local addresses really changed (Wi-Fi ↔ mobile data, Tailscale connecting or disconnecting). If so, the
 /// old device list should be cleared and a new scan started; otherwise, after the phone switches to mobile data, "my devices"
 /// still show as being on the same Wi-Fi (direct). Only the address sets are compared (order ignored); the first addresses after
@@ -65,6 +71,9 @@ class InitLocalIpAction extends ReduxAction<LocalIpService, NetworkState> {
       if (checkPlatform([TargetPlatform.windows])) {
         // https://github.com/localsend/localsend/issues/12
         // https://github.com/localsend/localsend/issues/78
+        _windowsPoll?.cancel();
+        // ignore: discarded_futures
+        _windowsPoll = Timer.periodic(_windowsPollInterval, (_) => dispatchAsync(FetchLocalIpAction()));
       } else {
         _subscription = Connectivity().onConnectivityChanged.listen((_) async {
           for (final timer in _refetchTimers) {
@@ -97,6 +106,13 @@ class FetchLocalIpAction extends AsyncReduxAction<LocalIpService, NetworkState> 
       whitelist: notifier._settingsService.state.networkWhitelist,
       blacklist: notifier._settingsService.state.networkBlacklist,
     );
+    // Shuttle: unchanged (read again after an event or by the Windows poll): keep the state, so nothing rebuilds or logs
+    if (state.initialized &&
+        const ListEquality<String>().equals(state.localIps, result.ips) &&
+        const MapEquality<String, String>().equals(state.interfaceNames, result.interfaceNames)) {
+      return state;
+    }
+    _logger.info('Network state: ${[for (final a in result.ips) result.interfaceNames[a] == null ? a : '$a (${result.interfaceNames[a]})']}');
     return NetworkState(
       localIps: result.ips,
       interfaceNames: result.interfaceNames,
@@ -129,7 +145,6 @@ Future<({List<String> ips, Map<String, String> interfaceNames})> _getIp({
   final interfaceNames = ipv4InterfaceNames(interfaces);
 
   final addresses = rankIpAddresses(nativeResult, ip);
-  _logger.info('Network state: ${[for (final a in addresses) interfaceNames[a] == null ? a : '$a (${interfaceNames[a]})']}');
   return (ips: addresses, interfaceNames: interfaceNames);
 }
 

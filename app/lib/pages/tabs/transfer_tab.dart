@@ -24,6 +24,7 @@ import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
+import 'package:localsend_app/provider/network/shareme_presence.dart';
 import 'package:localsend_app/provider/paired_devices_provider.dart';
 import 'package:localsend_app/provider/receive_history_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
@@ -80,6 +81,8 @@ class _TransferTabState extends State<TransferTab> with Refena, SmTabState {
 
   Future<void> _rescan() async {
     ref.redux(nearbyDevicesProvider).dispatch(ClearFoundDevicesAction());
+    // Shuttle: also ask "my devices" again, which looks for one that moved to a new address (shareme_presence.dart)
+    unawaited(ref.global.dispatchAsync(CheckPresenceAction(force: true)));
     await ref.global.dispatchAsync(StartSmartScan());
   }
 

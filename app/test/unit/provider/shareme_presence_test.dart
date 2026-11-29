@@ -256,4 +256,55 @@ void main() {
       expect(calls, 1);
     });
   });
+
+  group('looking for a device that moved to a new address', () {
+    // Seen on 2026-11-29: the home PC got a new address from the router, and a PC on a phone's USB tethering (which can reach
+    // the home Wi-Fi but not discover it) kept showing it offline at the old one
+    PresenceTarget offline(List<String> ips) => PresenceTarget(
+      fingerprint: _pcFp,
+      https: true,
+      addresses: [for (final ip in ips) (ip: ip, port: 53317)],
+      listed: null,
+    );
+
+    test('only the private LAN subnets it was seen in: not Tailscale, loopback, link-local or public addresses', () {
+      final t = offline(['192.168.0.12', '100.88.1.2', '192.168.0.40', '127.0.0.1', '169.254.3.4', '8.8.8.8', '10.1.2.3', '172.20.1.1']);
+      expect(movedSearchSubnets(t), ['192.168.0', '10.1.2', '172.20.1']);
+      expect(movedSearchSubnets(offline(['172.15.0.1', '172.32.0.1', '100.101.102.103'])), isEmpty);
+    });
+
+    test('at most three subnets, every address but the known ones, at its port', () {
+      final t = offline(['192.168.0.12', '192.168.1.5', '192.168.2.5', '192.168.3.5']);
+      expect(movedSearchSubnets(t), ['192.168.0', '192.168.1', '192.168.2']);
+      final addresses = movedSearchAddresses(t);
+      expect(addresses, hasLength(3 * 254 - 3));
+      expect(addresses.map((a) => a.ip), isNot(contains('192.168.0.12')));
+      expect(addresses.map((a) => a.ip), contains('192.168.0.11'));
+      expect(addresses.map((a) => a.port).toSet(), {53317});
+      expect(movedSearchAddresses(offline(['100.88.1.2'])), isEmpty, reason: 'Tailscale only: nothing to search');
+    });
+
+    test('knocks a batch at a time and stops at the first that answers as the device', () async {
+      final t = offline(['192.168.0.12']);
+      final asked = <String>[];
+      final found = await searchMoved(t, movedSearchAddresses(t), (t, a) async {
+        asked.add(a.ip);
+        if (a.ip == '192.168.0.200') throw Exception('another device: certificate does not match');
+        return a.ip == '192.168.0.11' ? _device(t.fingerprint, a.ip) : null;
+      }, parallel: 8);
+      expect(found?.ip, '192.168.0.11');
+      expect(asked, hasLength(16), reason: 'two batches of 8: .1 to .8, then .9 to .17 without .12 (known, skipped)');
+    });
+
+    test('nobody answers: nothing found, every address was knocked once', () async {
+      final t = offline(['192.168.0.12']);
+      var knocks = 0;
+      final found = await searchMoved(t, movedSearchAddresses(t), (t, a) async {
+        knocks++;
+        return null;
+      });
+      expect(found, isNull);
+      expect(knocks, 253);
+    });
+  });
 }
