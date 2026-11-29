@@ -1696,7 +1696,7 @@ class Translations$shareme$pair$zh_CN extends Translations$shareme$pair$en {
   @override
   String nearbyConnecting({required Object name}) => '正在连接 ${name}…';
   @override
-  String nearbyOpenOther({required Object name}) => '在 ${name} 上打开 Shuttle，在「附近」里点这台电脑旁边的「配对」（或者点「添加设备」）。那边一点，这里就会自动继续。';
+  String nearbyOpenOther({required Object name}) => '在 ${name} 上打开 Shuttle。如果它没弹出配对请求，就在它上面打开「添加设备」。';
   @override
   String get nearbyAddPlain => '对方不是 Shuttle？直接添加，不核对';
   @override
@@ -1704,13 +1704,15 @@ class Translations$shareme$pair$zh_CN extends Translations$shareme$pair$en {
   @override
   String failNearbyBusy({required Object name}) => '${name} 正在和别的设备配对，请稍后再试。';
   @override
-  String failNearbyUnreachable({required Object name}) => '连不上 ${name}。请在它上面点这台电脑旁边的「配对」（或打开「添加设备」），并确认两台电脑连着同一个网络。';
+  String failNearbyUnreachable({required Object name}) => '连不上 ${name}。请确认它开着 Shuttle，并且两台电脑在同一个网络，或者都开着 Tailscale。';
   @override
   String failNearbyExpired({required Object name}) => '${name} 上的配对页超时了。请在 ${name} 上重新打开「添加设备」，再点「再试一次」。';
   @override
   String requestTitle({required Object name}) => '${name} 想和这台电脑配对';
   @override
   String requestHint({required Object name}) => '只有你刚在 ${name} 上点了「配对」才接受。不认识它就点「忽略」，手机照样可以扫下面的二维码。';
+  @override
+  String requestHintPopup({required Object name}) => '只有你刚在 ${name} 上点了「配对」才接受。';
   @override
   String get requestAccept => '接受';
   @override

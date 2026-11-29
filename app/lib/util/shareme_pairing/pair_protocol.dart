@@ -222,6 +222,9 @@ class PairHostState {
   /// yet; the QR code can still be scanned)
   final PairPeerInfo? request;
 
+  /// The address [request] came from
+  final String? requestIp;
+
   /// QR pairing with a phone running an older Shuttle: it still asks its user to compare the 12 digits and tap "Same, pair", so
   /// the PC shows them too ([PairHostState.sas])
   final bool legacyPeer;
@@ -238,6 +241,7 @@ class PairHostState {
     this.failure,
     this.nearby = false,
     this.request,
+    this.requestIp,
     this.legacyPeer = false,
   });
 }
@@ -245,6 +249,8 @@ class PairHostState {
 typedef PairedCallback = Future<void> Function(PairPeerInfo peer, String peerIp, Uint8List pairSecret);
 
 class _HostSession {
+  _HostSession(Duration lifetime) : expiresAt = DateTime.now().add(lifetime);
+
   final Uint8List key = randomBytes(16);
 
   /// MAC key derived from the QR code's key: QR hellos are always verified with it (also while another PC holds the pairing, so the
@@ -259,7 +265,7 @@ class _HostSession {
   Uint8List? sessionKey;
 
   List<int> get transcriptKey => nearby ? sessionKey! : key;
-  final DateTime expiresAt = DateTime.now().add(pairCodeLifetime);
+  final DateTime expiresAt;
   String? sid;
   PairPeerInfo? guest;
   String? guestIp;
@@ -321,6 +327,10 @@ class PairHost {
   /// What this side tells the peer it can do; tests pass fewer to act as an older version
   final List<String> caps;
 
+  /// How long a code (and with it this pairing endpoint) lasts before [renew]. The background listener for PC pairing requests
+  /// (shareme_pair_requests.dart) shows no code, so it uses a longer one.
+  final Duration codeLifetime;
+
   final state = ValueNotifier(const PairHostState(stage: PairHostStage.starting));
 
   HttpServer? _server;
@@ -354,6 +364,7 @@ class PairHost {
     this.preferredPort = pairNearbyPort,
     this.onlyGuest,
     this.nearbyRequestIdle = const Duration(seconds: 15),
+    this.codeLifetime = pairCodeLifetime,
     @visibleForTesting this.caps = pairCaps,
   });
 
@@ -384,13 +395,13 @@ class PairHost {
     _timer?.cancel();
     _finalizing = null;
     _dropRequest(notify: false); // the whole state is replaced below; when the peer polls again it is queued as a new request
-    final s = _session = _HostSession();
+    final s = _session = _HostSession(codeLifetime);
     final invite = PairInvite(
       fingerprint: self.fingerprint,
       key: s.key,
       addresses: [for (final ip in ips) (host: ip, port: server.port)],
     );
-    _timer = Timer(pairCodeLifetime, () => _fail(PairFailure.expired));
+    _timer = Timer(codeLifetime, () => _fail(PairFailure.expired));
     _set(PairHostState(stage: PairHostStage.showingCode, qr: invite.encode(), expiresAt: s.expiresAt));
   }
 
@@ -467,6 +478,7 @@ class PairHost {
     PairFailure? failure,
     bool? nearby,
     PairPeerInfo? request,
+    String? requestIp,
     bool clearRequest = false,
     bool? legacyPeer,
   }) {
@@ -483,6 +495,7 @@ class PairHost {
       failure: failure ?? o.failure,
       nearby: nearby ?? o.nearby,
       request: clearRequest ? null : request ?? o.request,
+      requestIp: clearRequest ? null : requestIp ?? o.requestIp,
       legacyPeer: legacyPeer ?? o.legacyPeer,
     );
   }
@@ -649,7 +662,7 @@ class PairHost {
     _dropRequest(notify: false);
     final r = _request = _NearbyRequest(guest, ip, commit);
     _touch(r);
-    _set(_copy(request: guest));
+    _set(_copy(request: guest, requestIp: ip));
     return _send(res, 202, {'state': 'waiting'});
   }
 

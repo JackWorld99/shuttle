@@ -6,6 +6,7 @@ import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/persistence/paired_record.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
+import 'package:localsend_app/provider/network/shareme_pair_requests.dart';
 import 'package:localsend_app/provider/paired_devices_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
@@ -25,8 +26,12 @@ import 'package:refena_flutter/refena_flutter.dart';
 /// Another PC can also pair directly from "Nearby" (no QR code): each person then types the 6 digits shown on the other computer.
 /// That PC's request first shows as "X wants to pair with this computer: Ignore / Accept"; checking only starts after "Accept".
 /// Until then the QR code can still be scanned (so someone on the same Wi-Fi can't occupy pairing with a request).
+/// With [adopted], the page continues a request that was accepted in the pop-up while no pairing page was open
+/// (shareme_pair_requests.dart): it shows that pairing (codes, then the name) and closes the endpoint when it closes.
 class SmPairHostPage extends StatefulWidget {
-  const SmPairHostPage({super.key});
+  final PairHost? adopted;
+
+  const SmPairHostPage({this.adopted, super.key});
 
   @override
   State<SmPairHostPage> createState() => _SmPairHostPageState();
@@ -39,10 +44,20 @@ class _SmPairHostPageState extends State<SmPairHostPage> with Refena {
   Timer? _tick;
   final _name = TextEditingController();
 
+  /// Whether this page took the pairing port from the background listener ([PairRequestListener.hold])
+  bool _held = false;
+
   @override
   void initState() {
     super.initState();
-    ensureRef((ref) => unawaited(_start()));
+    final adopted = widget.adopted;
+    if (adopted != null) {
+      _host = adopted;
+      adopted.state.addListener(_onState);
+      _onState();
+    } else {
+      ensureRef((ref) => unawaited(_start()));
+    }
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _host?.state.value.stage == PairHostStage.showingCode) setState(() {});
     });
@@ -51,7 +66,15 @@ class _SmPairHostPageState extends State<SmPairHostPage> with Refena {
   @override
   void dispose() {
     _tick?.cancel();
-    unawaited(_host?.close());
+    _host?.state.removeListener(_onState);
+    final host = _host;
+    // The background listener may only take the port back once this page's endpoint is closed
+    unawaited(
+      host?.close().whenComplete(() {
+        if (_held) PairRequestListener.instance.release();
+      }),
+    );
+    if (host == null && _held) PairRequestListener.instance.release();
     _name.dispose();
     super.dispose();
   }
@@ -89,6 +112,9 @@ class _SmPairHostPageState extends State<SmPairHostPage> with Refena {
       ),
     );
     host.state.addListener(_onState);
+    // The fixed port is needed for other computers coming from "Nearby": take it from the background listener
+    _held = true;
+    await PairRequestListener.instance.hold();
     try {
       await host.start();
       if (!mounted) {
@@ -112,6 +138,11 @@ class _SmPairHostPageState extends State<SmPairHostPage> with Refena {
   bool _otherPc = false;
 
   void _newCode() {
+    if (widget.adopted != null) {
+      // No code here: the other computer has to ask again
+      Navigator.of(context).pop();
+      return;
+    }
     _name.clear();
     _host?.renew();
   }
@@ -343,7 +374,7 @@ class _SmPairHostPageState extends State<SmPairHostPage> with Refena {
       case PairHostStage.failed:
         return PairFailureView(
           failure: st.failure ?? PairFailure.protocol,
-          primaryLabel: s.newCode,
+          primaryLabel: widget.adopted != null ? t.shareme.receive.close : s.newCode,
           onPrimary: _newCode,
           onClose: () => Navigator.of(context).pop(),
         );

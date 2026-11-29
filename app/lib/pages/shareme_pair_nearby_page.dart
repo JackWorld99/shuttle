@@ -8,6 +8,7 @@ import 'package:localsend_app/model/persistence/paired_record.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
+import 'package:localsend_app/provider/network/shareme_pair_requests.dart';
 import 'package:localsend_app/provider/paired_devices_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
@@ -65,6 +66,9 @@ class _SmPairNearbyPageState extends State<SmPairNearbyPage> with Refena {
   /// The other PC has "Add device" open and the request was sent; waiting for someone there to click "Accept"
   bool _waitingAccept = false;
 
+  /// Whether this page took the pairing port from the background listener ([PairRequestListener.hold])
+  bool _held = false;
+
   /// Incremented on each connection start; when the page closes, restarts, or the peer connects in first, the old retry
   /// loop sees the changed number and stops
   int _attempt = 0;
@@ -84,7 +88,12 @@ class _SmPairNearbyPageState extends State<SmPairNearbyPage> with Refena {
   @override
   void dispose() {
     _attempt++;
-    unawaited(_closeHost());
+    // The background listener may only take the port back once this page's endpoint is closed
+    unawaited(
+      _closeHost().whenComplete(() {
+        if (_held) PairRequestListener.instance.release();
+      }),
+    );
     _name.dispose();
     super.dispose();
   }
@@ -112,6 +121,12 @@ class _SmPairNearbyPageState extends State<SmPairNearbyPage> with Refena {
   Future<void> _startHost() async {
     await _closeHost();
     if (!_iWait) return;
+    if (!_held) {
+      // The fixed port: take it from the background listener (it would otherwise answer the other PC with a pop-up here)
+      _held = true;
+      await PairRequestListener.instance.hold();
+      if (!mounted) return;
+    }
     final security = ref.read(securityProvider);
     final host = PairHost(
       self: _self(),

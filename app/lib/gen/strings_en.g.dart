@@ -2146,9 +2146,8 @@ class Translations$shareme$pair$en {
   /// en: 'Connecting to {name}…'
   String nearbyConnecting({required Object name}) => 'Connecting to ${name}…';
 
-  /// en: 'On {name}, open Shuttle and click Pair next to this computer under Nearby (or click Add device). This continues on its own as soon as you do.'
-  String nearbyOpenOther({required Object name}) =>
-      'On ${name}, open Shuttle and click Pair next to this computer under Nearby (or click Add device). This continues on its own as soon as you do.';
+  /// en: 'Open Shuttle on {name}. If no pairing request shows up there, open Add device on it.'
+  String nearbyOpenOther({required Object name}) => 'Open Shuttle on ${name}. If no pairing request shows up there, open Add device on it.';
 
   /// en: 'Not Shuttle on the other side? Add without checking'
   String get nearbyAddPlain => 'Not Shuttle on the other side? Add without checking';
@@ -2159,9 +2158,9 @@ class Translations$shareme$pair$en {
   /// en: '{name} is pairing with another device. Try again in a moment.'
   String failNearbyBusy({required Object name}) => '${name} is pairing with another device. Try again in a moment.';
 
-  /// en: 'Can't reach {name}. On it, click Pair next to this computer (or open Add device), and make sure both computers are on the same network.'
+  /// en: 'Can't reach {name}. Make sure Shuttle is open on it and that both computers are on the same network or both have Tailscale on.'
   String failNearbyUnreachable({required Object name}) =>
-      'Can\'t reach ${name}. On it, click Pair next to this computer (or open Add device), and make sure both computers are on the same network.';
+      'Can\'t reach ${name}. Make sure Shuttle is open on it and that both computers are on the same network or both have Tailscale on.';
 
   /// en: 'The pairing page on {name} timed out. Open Add device on {name} again, then click Try again.'
   String failNearbyExpired({required Object name}) =>
@@ -2173,6 +2172,9 @@ class Translations$shareme$pair$en {
   /// en: 'Accept only if you just clicked Pair on {name}. If you don't recognise it, select Ignore. Phones can still scan the code below.'
   String requestHint({required Object name}) =>
       'Accept only if you just clicked Pair on ${name}. If you don\'t recognise it, select Ignore. Phones can still scan the code below.';
+
+  /// en: 'Accept only if you just clicked Pair on {name}.'
+  String requestHintPopup({required Object name}) => 'Accept only if you just clicked Pair on ${name}.';
 
   /// en: 'Accept'
   String get requestAccept => 'Accept';

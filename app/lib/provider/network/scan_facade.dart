@@ -6,8 +6,10 @@ import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/paired_devices_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
+import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/shareme_net_interface.dart';
 import 'package:localsend_app/util/shareme_pairing/pair_crypto.dart' show isTailscaleIp;
+import 'package:localsend_app/util/shareme_tailscale.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:logging/logging.dart';
 import 'package:refena_flutter/refena_flutter.dart';
@@ -74,11 +76,24 @@ class StartSmartScan extends AsyncGlobalAction {
     _logSkipped(network, lanIps);
     final networkInterfaces = lanIps.take(maxInterfaces).toList();
 
+    // Shuttle: on a PC, also ask this computer's own devices that are online on Tailscale (shareme_tailscale.dart), so they are
+    // found without typing their address
+    final known = {
+      for (final f in [...favorites, ...extra]) f.ip,
+    };
+    final tailnet = [
+      if (checkPlatformIsDesktop())
+        for (final peer in await tailnetPeers())
+          if (!known.contains(peer.ip)) peer,
+    ];
+    if (tailnet.isNotEmpty) _logger.info('Asking on Tailscale: ${tailnet.map((p) => '${p.name} ${p.ip}').join(', ')}');
+
     await ref
         .redux(nearbyDevicesProvider)
         .dispatchAsync(
           StartStagedScan(
             favorites: [...favorites, ...extra],
+            addresses: [for (final peer in tailnet) (peer.ip, settings.port)],
             interfaces: networkInterfaces,
             port: settings.port,
             https: settings.https,

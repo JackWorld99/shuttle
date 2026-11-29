@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:localsend_app/config/init.dart';
 import 'package:localsend_app/config/shareme_theme.dart';
@@ -9,11 +10,13 @@ import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/state/network_state.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/shareme_history_page.dart';
+import 'package:localsend_app/pages/shareme_pair_host_page.dart';
 import 'package:localsend_app/pages/shareme_settings_page.dart';
 import 'package:localsend_app/pages/tabs/transfer_tab.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
+import 'package:localsend_app/provider/network/shareme_pair_requests.dart';
 import 'package:localsend_app/provider/network/shareme_presence.dart';
 import 'package:localsend_app/provider/network/shareme_reconnect_wake.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
@@ -21,15 +24,20 @@ import 'package:localsend_app/provider/shareme_update_provider.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' show listenPendingActionAndroid, takePendingActionAndroid;
 import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/util/native/tray_helper.dart';
+import 'package:localsend_app/util/shareme_pairing/pair_protocol.dart' show PairHost, PairPeerInfo;
 import 'package:localsend_app/widget/responsive_builder.dart';
 import 'package:localsend_app/widget/shareme/ambient.dart';
 import 'package:localsend_app/widget/shareme/desktop_layout.dart';
 import 'package:localsend_app/widget/shareme/motion.dart';
+import 'package:localsend_app/widget/shareme/pair_request_dialog.dart';
+import 'package:localsend_app/widget/shareme/receive_popup.dart';
 import 'package:localsend_app/widget/shareme/warm_up.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
+import 'package:window_manager/window_manager.dart';
 
 /// Shuttle: the navigation is "Transfer · History · Settings".
 /// The old "Receive" page is gone (receiving always runs in the background); "Send" is merged into the "Transfer" home page.
@@ -130,6 +138,15 @@ class _HomePageState extends State<HomePage> with Refena {
       // one that can be reached again shows up (and gets what waits for it in the queue) without waiting up to a minute for
       // its next turn. Phones only while Shuttle is in the foreground, as always.
       _wakeWatch = ref.read(reconnectWakeProvider).wakes.where((device) => device == null).listen((_) => _checkPresence(force: true));
+      // Shuttle: another PC's "Pair" pops up here even when no pairing page is open (shareme_pair_requests.dart)
+      if (checkPlatformIsDesktop()) {
+        PairRequestListener.instance.start(
+          // The app-wide ref: the listener outlives this page
+          openHost: () => PairRequestListener.openBackgroundPairHost(RefenaScope.defaultRef),
+          onRequest: _showPairRequest,
+          openPairing: _openPairing,
+        );
+      }
       _tabReady = true;
       ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(widget.initialTab));
       await postInit(context, ref, widget.appStart);
@@ -149,6 +166,22 @@ class _HomePageState extends State<HomePage> with Refena {
         if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) unawaited(_runPendingAction());
       });
     }
+  }
+
+  /// Shuttle: shows another PC's pairing request (shareme_pair_requests.dart) over whatever is open, bringing the window up first
+  /// as an incoming transfer does. Uses the global navigator context: the listener outlives this page.
+  static Future<bool?> _showPairRequest(PairPeerInfo peer, ValueListenable<bool> gone) async {
+    await SmPopupWindow.makeWay();
+    if (checkPlatformHasTray() && (await windowManager.isMinimized() || !(await windowManager.isVisible()) || !(await windowManager.isFocused()))) {
+      await showFromTray();
+    }
+    if (gone.value) return null;
+    return showPairRequestDialog(Routerino.context, peer: peer, gone: gone); // ignore: use_build_context_synchronously
+  }
+
+  /// Shuttle: continues an accepted pairing request on the pairing page (codes, then the name); resolves when it has closed
+  static Future<void> _openPairing(PairHost host) async {
+    await Routerino.context.push(() => SmPairHostPage(adopted: host));
   }
 
   /// Phones only check while Shuttle is in the foreground (saves battery); PCs always check (they stay in the tray, and
