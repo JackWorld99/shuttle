@@ -71,7 +71,15 @@ class StartSmartScan extends AsyncGlobalAction {
     ];
     final settings = ref.read(settingsProvider);
     // Shuttle: only scan real LANs, never mobile-data, VPN or Tailscale subnets (subnetScanIps)
-    final network = ref.read(localIpProvider);
+    var network = ref.read(localIpProvider);
+    if (!network.initialized) {
+      // The first scan comes when the home tab appears, which can be before this device's addresses were read: it then scanned
+      // no subnet at all, and nothing scanned again until a network change or "Refresh". Found 2026-12-01 with a phone and a PC
+      // on the phone's USB tethering (no multicast across): on 2 of 2 starts the phone scanned nothing, and the two only found
+      // each other when the PC happened to scan after the phone's server was up, or after a pull to refresh. Read them first.
+      await ref.redux(localIpProvider).dispatchAsync(FetchLocalIpAction());
+      network = ref.read(localIpProvider);
+    }
     final lanIps = subnetScanIps(network);
     _logSkipped(network, lanIps);
     final networkInterfaces = lanIps.take(maxInterfaces).toList();
