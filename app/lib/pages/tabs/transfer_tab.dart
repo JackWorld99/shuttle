@@ -41,6 +41,7 @@ import 'package:localsend_app/widget/shareme/device_avatar.dart';
 import 'package:localsend_app/widget/shareme/film_strip.dart';
 import 'package:localsend_app/widget/shareme/motion.dart';
 import 'package:localsend_app/widget/shareme/progress_bar.dart';
+import 'package:localsend_app/widget/shareme/rename_dialog.dart';
 import 'package:localsend_app/widget/shareme/send_queue_sheet.dart';
 import 'package:localsend_app/widget/shareme/send_target_sheet.dart';
 import 'package:localsend_app/widget/shareme/send_text_sheet.dart';
@@ -204,6 +205,14 @@ class _TransferTabState extends State<TransferTab> with Refena, SmTabState {
                 title: Text(t.shareme.home.verifyDevice),
                 onTap: () => Navigator.of(context).pop(_MenuChoice.verify),
               ),
+            // Shuttle: the name shown here for one of "my devices" can be changed any time, not only right after pairing
+            if (favorite != null)
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+                leading: const Icon(LucideIcons.pencil),
+                title: Text(t.shareme.settings.rename),
+                onTap: () => Navigator.of(context).pop(_MenuChoice.rename),
+              ),
             // Shuttle: for one of "my devices" that isn't found on its own (device_address_dialog.dart)
             if (favorite != null)
               ListTile(
@@ -228,6 +237,14 @@ class _TransferTabState extends State<TransferTab> with Refena, SmTabState {
     if (result == null || !mounted) return;
     if (result == _MenuChoice.verify) {
       await context.push(verifyPage!);
+      return;
+    }
+    if (result == _MenuChoice.rename) {
+      final name = await showRenameDialog(context, current: favorite!.alias, hint: t.shareme.home.renameHint);
+      if (name == null || !mounted) return;
+      // Empty, or the device's own name, follows its own name again (renameMyDevice); offline its own name isn't known, so the
+      // current one stays then
+      renameMyDevice(ref, favorite.fingerprint, name, ownName: device?.alias ?? favorite.alias);
       return;
     }
     if (result == _MenuChoice.address) {
@@ -852,7 +869,7 @@ class _MoreRow extends StatelessWidget {
   }
 }
 
-enum _MenuChoice { addOrRemove, verify, address }
+enum _MenuChoice { addOrRemove, verify, address, rename }
 
 /// Device row: "avatar | name and status | trailing control"; during a transfer, a transfer block expands under the name.
 /// The status only says "Online / Online · remote / Offline"; verified devices get a small green check at the avatar's

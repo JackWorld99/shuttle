@@ -81,4 +81,16 @@ void main() {
     );
     expect(s.autoCheck, isFalse);
   });
+
+  test('the PC installs a downloaded update by itself only while out of sight and idle', () {
+    bool quiet({bool auto = true, SmUpdatePhase phase = SmUpdatePhase.ready, bool busy = false, bool inUse = false}) =>
+        shouldInstallQuietly(autoUpdate: auto, phase: phase, transferActive: busy, inUse: inUse);
+    expect(quiet(), isTrue, reason: 'downloaded, in the tray, nothing going on');
+    expect(quiet(inUse: true), isFalse, reason: 'the window is open: someone may be using it');
+    expect(quiet(busy: true), isFalse, reason: 'a transfer would break');
+    expect(quiet(auto: false), isFalse, reason: 'automatic updates are off');
+    for (final phase in SmUpdatePhase.values.where((p) => p != SmUpdatePhase.ready)) {
+      expect(quiet(phase: phase), isFalse, reason: '$phase');
+    }
+  });
 }

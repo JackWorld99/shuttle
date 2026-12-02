@@ -1159,6 +1159,9 @@ class Translations$shareme$home$en {
   /// en: 'Enter an IP address, e.g. 192.168.0.11'
   String get addressInvalid => 'Enter an IP address, e.g. 192.168.0.11';
 
+  /// en: 'Only changes the name shown on this device'
+  String get renameHint => 'Only changes the name shown on this device';
+
   /// en: '{time} left'
   String remaining({required Object time}) => '${time} left';
 
@@ -1942,6 +1945,33 @@ class Translations$shareme$history$en {
   /// en: 'Delete this record'
   String get deleteRecord => 'Delete this record';
 
+  /// en: 'Select'
+  String get select => 'Select';
+
+  /// en: '{n} selected'
+  String selectedCount({required Object n}) => '${n} selected';
+
+  /// en: 'Select all'
+  String get selectAll => 'Select all';
+
+  /// en: 'Select none'
+  String get selectNone => 'Select none';
+
+  /// en: 'Delete {n} records?'
+  String deleteManyTitle({required Object n}) => 'Delete ${n} records?';
+
+  /// en: 'Also delete the received files ({n})'
+  String deleteFiles({required Object n}) => 'Also delete the received files (${n})';
+
+  /// en: 'The records and the received files will be deleted. This can't be undone.'
+  String get deleteFilesBody => 'The records and the received files will be deleted. This can\'t be undone.';
+
+  /// en: '{n} files deleted'
+  String filesDeleted({required Object n}) => '${n} files deleted';
+
+  /// en: '{n} files couldn't be deleted. They may have been moved or deleted already.'
+  String filesNotDeleted({required Object n}) => '${n} files couldn\'t be deleted. They may have been moved or deleted already.';
+
   /// en: 'Cancel'
   String get cancel => 'Cancel';
 
@@ -2705,8 +2735,8 @@ class Translations$shareme$update$en {
   /// en: 'New version available'
   String get found => 'New version available';
 
-  /// en: 'Check automatically'
-  String get auto => 'Check automatically';
+  /// en: 'Update automatically'
+  String get auto => 'Update automatically';
 
   /// en: 'A transfer is running. Update when it's done'
   String get busy => 'A transfer is running. Update when it\'s done';

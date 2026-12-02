@@ -7,6 +7,13 @@
 //   the top of the settings page. No pop-ups, no notifications.
 // - Tapping "Update": nothing is installed during a file transfer. PC: Shuttle launches the installer and quits; the installer
 //   reopens it when done. Phone: the system asks for confirmation once.
+// - PC, with automatic updates on: a downloaded update also installs by itself while Shuttle is out of sight (its window hidden
+//   in the tray) and nothing is being sent or received, checked right after the download and every 5 minutes; the installer
+//   reopens it in the tray. Asked for on 2026-12-01 ("it can't be that I have to click every update myself").
+// - Not on the phone: tried 2026-12-02 on the user's Xiaomi (Android 12, MIUI 14) with a PackageInstaller session asking for no
+//   confirmation (Android 12+ allows that for an app updating itself), and Google Play Protect still put up its own "install
+//   anyway?" dialog for the app from outside the Play Store; dismissed, the install was aborted. Done in the background, that
+//   dialog would pop up over whatever app the user is in, so the phone keeps "Update" + the system's confirmation.
 // - Any verification mismatch: the download is deleted, nothing is installed, and the settings page shows "failed verification".
 // - A downloaded update isn't discarded by a single failed check (offline, timeout, manifest failing verification); it is only
 //   replaced by a confirmed newer version, or once the latest manifest no longer lists it (see [stateAfterFailedCheck], [isSameUpdate]).
@@ -101,6 +108,14 @@ SmUpdateState stateAfterFailedCheck(
   return keep ? current.copyWith(phase: previousPhase, manifest: previousManifest) : current.copyWith(phase: failure, clearManifest: true);
 }
 
+/// PC: how often a downloaded update is offered to install by itself ([shouldInstallQuietly]; also right after the download)
+const updateQuietInstallInterval = Duration(minutes: 5);
+
+/// PC: whether to install a downloaded update by itself now: automatic updates on, downloaded and verified, nothing being sent
+/// or received, and Shuttle out of sight ([inUse] false: its window hidden in the tray), so nobody is using it or waits for it.
+bool shouldInstallQuietly({required bool autoUpdate, required SmUpdatePhase phase, required bool transferActive, required bool inUse}) =>
+    autoUpdate && phase == SmUpdatePhase.ready && !transferActive && !inUse;
+
 final smUpdateProvider = NotifierProvider<SmUpdateNotifier, SmUpdateState>((ref) => SmUpdateNotifier(), debugLabel: 'SmUpdateProvider');
 
 class SmUpdateNotifier extends Notifier<SmUpdateState> {
@@ -126,6 +141,19 @@ class SmUpdateNotifier extends Notifier<SmUpdateState> {
     unawaited(_cleanup());
     _firstCheck = Timer(updateFirstCheckDelay, _scheduledCheck);
     _periodicCheck = Timer.periodic(updateCheckInterval, (_) => _scheduledCheck());
+    if (checkPlatformIsDesktop()) Timer.periodic(updateQuietInstallInterval, (_) => unawaited(_maybeInstallQuietly()));
+  }
+
+  /// PC: installs a downloaded update by itself if [shouldInstallQuietly] says so
+  Future<void> _maybeInstallQuietly() async {
+    if (!supported || !checkPlatformIsDesktop()) return;
+    final ready = _ready;
+    final file = state.manifest?.files[_platform];
+    if (ready == null || file == null) return;
+    final inUse = await windowManager.isVisible();
+    if (!shouldInstallQuietly(autoUpdate: state.autoCheck, phase: state.phase, transferActive: transferActive, inUse: inUse)) return;
+    _logger.info('Installing build ${ready.manifest.build} by itself: Shuttle is out of sight and nothing is being transferred');
+    await _install(ready.file, file, quiet: true);
   }
 
   void _scheduledCheck() {
@@ -266,9 +294,10 @@ class SmUpdateNotifier extends Notifier<SmUpdateState> {
     final ms = watch.elapsedMilliseconds;
     _logger.info('Downloaded and verified ${target.path} in $ms ms (${ms == 0 ? '-' : (file.size / ms).round()} KB/s)');
     state = state.copyWith(phase: SmUpdatePhase.ready, progress: 1);
+    unawaited(_maybeInstallQuietly());
   }
 
-  Future<bool> _install(File target, UpdateFile file) async {
+  Future<bool> _install(File target, UpdateFile file, {bool quiet = false}) async {
     // A long time may have passed since the download, so verify again before handing it to the system
     if (!await updateFileMatches(target, file)) {
       _logger.warning('Downloaded file changed since it was verified, not installing');
@@ -278,7 +307,7 @@ class SmUpdateNotifier extends Notifier<SmUpdateState> {
       return true;
     }
     state = state.copyWith(phase: SmUpdatePhase.installing);
-    final visible = checkPlatformIsDesktop() ? await windowManager.isVisible() : true;
+    final visible = quiet ? false : (checkPlatformIsDesktop() ? await windowManager.isVisible() : true);
     final result = await _installer!.install(target, appVisible: visible);
     switch (result) {
       case UpdateInstallResult.quitNow:

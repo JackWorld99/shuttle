@@ -10,6 +10,7 @@ import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/network/shareme_presence.dart';
+import 'package:localsend_app/provider/network/shareme_reconnect_wake.dart';
 import 'package:localsend_app/provider/send_queue_provider.dart';
 import 'package:localsend_app/provider/sent_history_provider.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
@@ -27,7 +28,10 @@ import 'package:uuid/uuid.dart';
 //   Shuttle starting up asks every "my device"), when the queue or the running sends change, and every 30 s.
 // - One batch at a time per device, oldest first, as an ordinary background send (the home page row shows its progress; the history
 //   records it). Nothing goes out while the user is sending something else to that device.
-// - Not reachable or busy: wait 30 s, 1, 2, 5, then 10 min between attempts; coming back online starts over right away.
+// - Not reachable: wait 30 s, 1, 2, 5, then 10 min between attempts; coming back online starts over right away.
+// - Busy (receiving from another device): try again every 15 s, and right away when that device gets in touch, which it does as
+//   soon as it is free (receive_controller.dart, _announceFree). Any request from a device we are waiting for counts: it is
+//   reachable again.
 // - On the phone it only runs while Shuttle's process is alive: nothing wakes it up in the background (no extra battery use).
 
 final _logger = Logger('SendQueueRunner');
@@ -166,6 +170,9 @@ class SendQueueRunner {
   final _subscriptions = <StreamSubscription<dynamic>>[];
   Timer? _timer;
 
+  /// Fires when the earliest [_retryAt] is due (the 30 s tick alone would make a 15 s wait up to 30 s)
+  Timer? _dueTimer;
+
   /// Whether this batch is being sent right now
   bool isSending(String entryId) => _sessionOf.containsKey(entryId);
 
@@ -187,6 +194,8 @@ class SendQueueRunner {
           pump();
         }),
       )
+      // A request from a device, or discovery finding it (ReconnectWake)
+      ..add(ref.read(reconnectWakeProvider).wakes.listen((device) => device == null ? null : gotInTouch(device.fingerprint)))
       ..add(ref.stream(sendQueueProvider).listen((_) => pump()))
       ..add(ref.stream(favoritesProvider).listen((_) => dropRemovedDevices()))
       ..add(
@@ -205,6 +214,7 @@ class SendQueueRunner {
     }
     _subscriptions.clear();
     _timer?.cancel();
+    _dueTimer?.cancel();
   }
 
   void tick() {
@@ -235,6 +245,15 @@ class SendQueueRunner {
       _running.add(entry.targetFingerprint);
       unawaited(_run(entry, device));
     }
+  }
+
+  /// A device we are waiting for got in touch (e.g. it is free again after receiving from someone else, or back on the network):
+  /// try now instead of at its next retry
+  void gotInTouch(String fingerprint) {
+    if (!_retryAt.containsKey(fingerprint)) return;
+    _retryAt.remove(fingerprint);
+    _failures.remove(fingerprint);
+    pump();
   }
 
   /// "Send now" / "Try now" in the queue sheet: forget the waiting time, allow large batches over Tailscale, and ask whether the
@@ -287,6 +306,21 @@ class SendQueueRunner {
     final failures = (_failures[fingerprint] ?? 0) + 1;
     _failures[fingerprint] = failures;
     _retryAt[fingerprint] = _now().add(queueRetryDelay(failures));
+    _scheduleDue();
+  }
+
+  /// The device was receiving from someone else: try again soon, without making the waits longer
+  void _busy(String fingerprint) {
+    _retryAt[fingerprint] = _now().add(queueBusyRetryDelay);
+    _scheduleDue();
+  }
+
+  void _scheduleDue() {
+    _dueTimer?.cancel();
+    if (_retryAt.isEmpty) return;
+    final next = _retryAt.values.reduce((a, b) => a.isBefore(b) ? a : b);
+    final wait = next.difference(_now());
+    _dueTimer = Timer(wait.isNegative ? Duration.zero : wait + const Duration(milliseconds: 50), pump);
   }
 
   Future<void> _run(QueuedSend entry, Device device) async {
@@ -329,6 +363,8 @@ class SendQueueRunner {
           ref.redux(sendQueueProvider).dispatch(KeepQueuedFilesAction(id: entry.id, keep: outcome.undelivered));
           if (missing.isNotEmpty) _record(entry, missing, SentHistoryResult.missing);
           _failed(fingerprint);
+        case QueueStep.retry when result?.state.status == SessionStatus.recipientBusy:
+          _busy(fingerprint);
         case QueueStep.retry:
           _failed(fingerprint);
         case QueueStep.drop:

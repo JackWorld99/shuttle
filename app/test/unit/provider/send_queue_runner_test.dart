@@ -279,6 +279,42 @@ void main() {
     expect(sender.attempts, hasLength(2));
   });
 
+  test('busy receiving from someone else: tried again after 15 s, without making the waits longer', () async {
+    add('a', [queued('1')]);
+    online = {_phone: _device('192.168.1.5')};
+    runner.pump();
+    await settle(() => sender.attempts.isNotEmpty);
+    sender.attempts.single.end(SessionStatus.recipientBusy);
+    await pumpEventQueue();
+    expect(queueIds(), ['a']);
+    expect(sender.closed.values.single, isFalse, reason: 'the attempt is not recorded in the history');
+    expect(runner.retryAt(_phone), now.add(queueBusyRetryDelay));
+
+    now = now.add(queueBusyRetryDelay);
+    runner.pump();
+    await settle(() => sender.attempts.length == 2);
+    sender.attempts.last.end(SessionStatus.recipientBusy);
+    await pumpEventQueue();
+    expect(runner.retryAt(_phone), now.add(queueBusyRetryDelay), reason: 'still 15 s, not 1 minute');
+  });
+
+  test('a device we wait for that gets in touch (free again, back online) is tried right away', () async {
+    add('a', [queued('1')]);
+    online = {_phone: _device('192.168.1.5')};
+    runner.pump();
+    await settle(() => sender.attempts.isNotEmpty);
+    sender.attempts.single.end(SessionStatus.recipientBusy);
+    await pumpEventQueue();
+    runner.gotInTouch('someone-else');
+    await pumpEventQueue();
+    expect(sender.attempts, hasLength(1), reason: 'another device getting in touch changes nothing');
+
+    runner.gotInTouch(_phone); // the receiver finished and asked whether its devices are there
+    await settle(() => sender.attempts.length == 2);
+    expect(sender.attempts, hasLength(2));
+    expect(runner.retryAt(_phone), isNull);
+  });
+
   test('broken off partway: only what did not arrive keeps waiting', () async {
     add('a', [queued('1'), queued('2'), queued('3')]);
     online = {_phone: _device('192.168.1.5')};

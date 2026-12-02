@@ -1011,6 +1011,8 @@ class Translations$shareme$home$zh_CN extends Translations$shareme$home$en {
   @override
   String get addressInvalid => '请填一个 IP 地址，例如 192.168.0.11';
   @override
+  String get renameHint => '只改在这台设备上显示的名字';
+  @override
   String remaining({required Object time}) => '还剩 ${time}';
   @override
   String selected({required Object n, required Object size}) => '已选 ${n} 项 · ${size}';
@@ -1556,6 +1558,24 @@ class Translations$shareme$history$zh_CN extends Translations$shareme$history$en
   @override
   String get deleteRecord => '删除这条记录';
   @override
+  String get select => '选择';
+  @override
+  String selectedCount({required Object n}) => '已选 ${n} 项';
+  @override
+  String get selectAll => '全选';
+  @override
+  String get selectNone => '全不选';
+  @override
+  String deleteManyTitle({required Object n}) => '删除 ${n} 条记录？';
+  @override
+  String deleteFiles({required Object n}) => '同时删除收到的文件（${n} 个）';
+  @override
+  String get deleteFilesBody => '记录和收到的文件都会删掉，删了不能恢复。';
+  @override
+  String filesDeleted({required Object n}) => '已删除 ${n} 个文件';
+  @override
+  String filesNotDeleted({required Object n}) => '${n} 个文件没删掉，可能已经被移动或删除了';
+  @override
   String get cancel => '取消';
   @override
   String fromAt({required Object name, required Object time}) => '来自 ${name} · ${time}';
@@ -2068,7 +2088,7 @@ class Translations$shareme$update$zh_CN extends Translations$shareme$update$en {
   @override
   String get found => '有新版本';
   @override
-  String get auto => '自动检查更新';
+  String get auto => '自动更新';
   @override
   String get busy => '正在传文件，传完再更新';
   @override

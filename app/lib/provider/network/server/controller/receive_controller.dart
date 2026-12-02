@@ -20,6 +20,7 @@ import 'package:localsend_app/provider/logging/discovery_logs_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/network/server/server_utils.dart';
+import 'package:localsend_app/provider/network/shareme_presence.dart';
 import 'package:localsend_app/provider/paired_devices_provider.dart';
 import 'package:localsend_app/provider/receive_history_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
@@ -633,9 +634,10 @@ class ReceiveController {
     switch (event.reason) {
       case SessionEndReasonV2.finished:
         // Already handled when the last file finished.
-        break;
+        _announceFree();
       case SessionEndReasonV2.cancelled:
         _cancelBySender(server);
+        _announceFree();
       case SessionEndReasonV2.replaced:
         // Shuttle: the sender lost its connection and continues in a new request, which follows right away
         break;
@@ -993,11 +995,27 @@ class ReceiveController {
     closeSession();
   }
 
+  /// When "free again" was last announced ([_announceFree])
+  DateTime? _lastFreeAnnounce;
+
+  /// Shuttle: this device can receive again. "My devices" are asked whether they are there (a presence check), which reaches
+  /// them as a request from this device: one whose send was turned away as busy keeps it in its send queue and sends it now,
+  /// instead of after its next retry (send_queue_runner.dart). Found 2026-12-01 ("what if B sends while A sends to me?"): B
+  /// waited 30 s to 10 minutes. At most once every 5 s (a finished transfer also closes its page).
+  void _announceFree() {
+    final now = DateTime.now();
+    final last = _lastFreeAnnounce;
+    if (last != null && now.difference(last) < const Duration(seconds: 5)) return;
+    _lastFreeAnnounce = now;
+    unawaited(server.ref.global.dispatchAsync(CheckPresenceAction(force: true)));
+  }
+
   void closeSession() {
     final sessionId = server.getStateOrNull()?.session?.sessionId;
     if (sessionId == null) {
       return;
     }
+    _announceFree();
 
     TransferNotification.stop(sessionId);
     unawaited(setTrayReminder(false)); // Shuttle: the request is over (declined, canceled, finished), clear the tray reminder dot

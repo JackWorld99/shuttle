@@ -49,6 +49,10 @@ const lateMessageAfter = Duration(minutes: 10);
 /// Waits before the next attempt after the n-th failed attempt in a row (the device looked online but could not be reached, or was busy)
 const queueRetryDelays = [Duration(seconds: 30), Duration(minutes: 1), Duration(minutes: 2), Duration(minutes: 5), Duration(minutes: 10)];
 
+/// The receiver was busy with another transfer: try again after this (it also says when it is free, see
+/// receive_controller.dart [_announceFree]), without counting it as a failure that makes the waits longer
+const queueBusyRetryDelay = Duration(seconds: 15);
+
 Duration queueRetryDelay(int failures) => queueRetryDelays[min(max(failures, 1), queueRetryDelays.length) - 1];
 
 /// Why something could not be queued

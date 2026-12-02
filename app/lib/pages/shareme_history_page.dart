@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -27,6 +28,7 @@ import 'package:localsend_app/widget/shareme/message_sheet.dart';
 import 'package:localsend_app/widget/shareme/send_text_sheet.dart' show looksLikeLink;
 import 'package:localsend_app/widget/shareme/sm_card.dart';
 import 'package:localsend_isolates/model/file_type.dart';
+import 'package:localsend_isolates/util/android_channel.dart' show deleteMediaStoreFileAndroid;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
@@ -38,8 +40,11 @@ import 'package:routerino/routerino.dart';
 /// - Files received in one batch become one row: new entries are merged by receive session ID (batchId); old entries have
 ///   none, so they are grouped by guessing "same sender, less than 2 minutes apart".
 /// - Four filters: All / Photos & videos / Files / Text & links. Files are filtered by category first, then merged into rows.
-/// - Tap a photo or file row → that batch's details (film strip); tap text or a link → the existing sheet; long-press →
-///   delete the record (not the files).
+/// - Tap a photo or file row → that batch's details (film strip); tap text or a link → the existing sheet.
+/// - Long-press (on the PC also a right click), or "Select" next to the title, starts selecting: tap rows to pick them, "All",
+///   then delete. Deleting removes the records; the received files themselves only when "Also delete the received files" is
+///   ticked (sent files are the user's originals and are never deleted). Found 2026-12-01: the user thought only "clear all"
+///   existed, as deleting one record was a hidden long-press and the PC had no right click.
 /// - Failed sends state the reason in amber. "Retry" is left for later (it needs a way to find the original files again).
 /// - Only the rows visible on screen are built (ListView.builder; building all at once, up to 500 rows with a thumbnail
 ///   each, made opening slow with a long history). The search next to the title matches file names, text and device
@@ -56,6 +61,12 @@ enum _Filter { all, media, files, texts }
 class _SmHistoryPageState extends State<SmHistoryPage> with Refena {
   _Filter _filter = _Filter.all;
 
+  /// Keys of the picked records while selecting (null = not selecting)
+  Set<String>? _selected;
+
+  /// The records shown by the last build (what "All" picks and what gets deleted)
+  List<HistoryRecord> _shown = const [];
+
   /// The search box contents while it is open (null = search closed)
   String? _query;
   final _search = TextEditingController();
@@ -71,11 +82,29 @@ class _SmHistoryPageState extends State<SmHistoryPage> with Refena {
     super.dispose();
   }
 
-  Future<void> _clearAll() async {
-    final ok = await _confirm(context, title: t.shareme.history.clearAllTitle, body: t.shareme.history.clearAllBody);
-    if (!ok) return;
-    ref.redux(receiveHistoryProvider).dispatch(RemoveAllHistoryEntriesAction());
-    ref.redux(sentHistoryProvider).dispatch(RemoveAllSentHistoryAction());
+  void _select(String key) {
+    setState(() {
+      final selected = _selected;
+      if (selected == null) {
+        _selected = {key};
+      } else if (!selected.remove(key)) {
+        selected.add(key);
+      }
+    });
+  }
+
+  void _selectAll() {
+    setState(() {
+      final all = _shown.map((r) => r.key).toSet();
+      _selected = _selected != null && _selected!.containsAll(all) ? {} : all;
+    });
+  }
+
+  Future<void> _deleteSelected() async {
+    final keys = _selected ?? const {};
+    final records = _shown.where((r) => keys.contains(r.key)).toList();
+    if (records.isEmpty) return;
+    if (await deleteHistoryRecords(context, records) && mounted) setState(() => _selected = null);
   }
 
   void _toggleSearch() {
@@ -102,6 +131,9 @@ class _SmHistoryPageState extends State<SmHistoryPage> with Refena {
     final hasAny = received.isNotEmpty || sent.isNotEmpty;
     final query = _query?.trim().toLowerCase() ?? '';
     final records = buildHistoryRecords(received, sent, _accepts(_filter)).where((r) => query.isEmpty || r.matches(query)).toList();
+    _shown = records;
+    final selected = _selected;
+    final picked = selected == null ? 0 : records.where((r) => selected.contains(r.key)).length;
 
     // One device only: its name on every row would just be noise
     final showNames = records.map((r) => r.fingerprint ?? r.alias).toSet().length > 1;
@@ -118,28 +150,57 @@ class _SmHistoryPageState extends State<SmHistoryPage> with Refena {
     final header = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Title row: large title + search + clear
-        Padding(
-          padding: const EdgeInsets.fromLTRB(22, 14, 12, 0),
-          child: Row(
-            children: [
-              Text(t.shareme.history.title, style: ShareMeText.headline.copyWith(color: c.ink)),
-              const Spacer(),
-              if (hasAny)
+        // Title row: large title + search + select; while selecting: close, "N selected", all, delete
+        if (selected != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 14, 12, 0),
+            child: Row(
+              children: [
                 IconButton(
-                  tooltip: t.shareme.history.search,
-                  icon: Icon(_query == null ? LucideIcons.search : LucideIcons.x, color: c.ink2),
-                  onPressed: _toggleSearch,
+                  tooltip: t.shareme.history.cancel,
+                  icon: Icon(LucideIcons.x, color: c.ink2),
+                  onPressed: () => setState(() => _selected = null),
                 ),
-              if (hasAny)
+                const SizedBox(width: 4),
+                Text(
+                  t.shareme.history.selectedCount(n: picked),
+                  style: ShareMeText.title.copyWith(color: c.ink),
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: records.isEmpty ? null : _selectAll,
+                  child: Text(picked == records.length && picked > 0 ? t.shareme.history.selectNone : t.shareme.history.selectAll),
+                ),
                 IconButton(
-                  tooltip: t.shareme.history.clearAll,
-                  icon: Icon(LucideIcons.trash2, color: c.ink2),
-                  onPressed: _clearAll,
+                  tooltip: t.shareme.history.delete,
+                  icon: Icon(LucideIcons.trash2, color: picked == 0 ? c.ink3 : c.warn),
+                  onPressed: picked == 0 ? null : _deleteSelected,
                 ),
-            ],
+              ],
+            ),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 14, 12, 0),
+            child: Row(
+              children: [
+                Text(t.shareme.history.title, style: ShareMeText.headline.copyWith(color: c.ink)),
+                const Spacer(),
+                if (hasAny)
+                  IconButton(
+                    tooltip: t.shareme.history.search,
+                    icon: Icon(_query == null ? LucideIcons.search : LucideIcons.x, color: c.ink2),
+                    onPressed: _toggleSearch,
+                  ),
+                if (hasAny)
+                  IconButton(
+                    tooltip: t.shareme.history.select,
+                    icon: Icon(LucideIcons.listChecks, color: c.ink2),
+                    onPressed: () => setState(() => _selected = {}),
+                  ),
+              ],
+            ),
           ),
-        ),
         if (_query != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -198,36 +259,49 @@ class _SmHistoryPageState extends State<SmHistoryPage> with Refena {
       ],
     );
 
-    return LayoutBuilder(
-      builder: (context, box) => ListView.builder(
-        padding: EdgeInsets.only(bottom: 24) + EdgeInsets.symmetric(horizontal: smSideInset(box.maxWidth, maxWidth: 860)),
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        itemCount: 1 + items.length,
-        itemBuilder: (context, index) {
-          if (index == 0) return header;
-          final item = items[index - 1];
-          final record = item.record;
-          if (record == null) {
+    // Back (phone) first leaves selecting
+    return PopScope(
+      canPop: selected == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selected != null) setState(() => _selected = null);
+      },
+      child: LayoutBuilder(
+        builder: (context, box) => ListView.builder(
+          padding: EdgeInsets.only(bottom: 24) + EdgeInsets.symmetric(horizontal: smSideInset(box.maxWidth, maxWidth: 860)),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          itemCount: 1 + items.length,
+          itemBuilder: (context, index) {
+            if (index == 0) return header;
+            final item = items[index - 1];
+            final record = item.record;
+            if (record == null) {
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(22, 16, 16, 10),
+                child: Text(item.dayLabel!, style: ShareMeText.section.copyWith(color: c.ink2)),
+              );
+            }
+            // Rows of the same day form one card
             return Padding(
-              padding: const EdgeInsets.fromLTRB(22, 16, 16, 10),
-              child: Text(item.dayLabel!, style: ShareMeText.section.copyWith(color: c.ink2)),
-            );
-          }
-          // Rows of the same day form one card
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: SmCardSlice(
-              index: item.index,
-              count: item.count,
-              child: Column(
-                children: [
-                  if (item.index > 0) Divider(height: 1, thickness: 1, indent: 16, color: c.line),
-                  HistoryRecordRow(record: record, isMine: mine.contains(record.fingerprint), showName: showNames),
-                ],
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: SmCardSlice(
+                index: item.index,
+                count: item.count,
+                child: Column(
+                  children: [
+                    if (item.index > 0) Divider(height: 1, thickness: 1, indent: 16, color: c.line),
+                    HistoryRecordRow(
+                      record: record,
+                      isMine: mine.contains(record.fingerprint),
+                      showName: showNames,
+                      selected: selected?.contains(record.key),
+                      onSelect: () => _select(record.key),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -468,38 +542,115 @@ String _filesTitle(HistoryRecord r) {
   return t.shareme.history.itemCount(n: n);
 }
 
-Future<bool> _confirm(BuildContext context, {required String title, required String body}) async {
-  final c = context.sm;
-  final result = await showDialog<bool>(
+/// Deletes the records (after asking), and the received files of them when "Also delete the received files" is ticked. Sent
+/// files are the user's originals: never deleted. Returns whether anything was deleted.
+Future<bool> deleteHistoryRecords(BuildContext context, List<HistoryRecord> records) async {
+  final files = [
+    for (final r in records)
+      for (final e in r.received)
+        if (!e.isMessage && e.path != null) e,
+  ];
+  final answer = await showDialog<({bool files})>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: Text(title),
-      content: Text(body),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(t.shareme.history.cancel)),
-        // Delete uses amber, not red (red is reserved for the seal)
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(true),
-          style: TextButton.styleFrom(foregroundColor: c.warn),
-          child: Text(t.shareme.history.delete),
-        ),
-      ],
-    ),
+    builder: (_) => _DeleteDialog(records: records.length, files: files.length),
   );
-  return result == true;
-}
-
-Future<void> _delete(BuildContext context, HistoryRecord r) async {
-  final ok = await _confirm(context, title: t.shareme.history.deleteTitle, body: t.shareme.history.deleteBody);
-  if (!ok || !context.mounted) return;
+  if (answer == null || !context.mounted) return false;
   final sentHistory = context.redux(sentHistoryProvider);
   final receivedHistory = context.redux(receiveHistoryProvider);
-  final sent = r.sent;
-  if (sent != null) {
-    sentHistory.dispatch(RemoveSentHistoryAction(sent.id));
+  for (final r in records) {
+    final sent = r.sent;
+    if (sent != null) sentHistory.dispatch(RemoveSentHistoryAction(sent.id));
   }
-  if (r.received.isNotEmpty) {
-    receivedHistory.dispatch(RemoveHistoryEntriesAction(r.received.map((e) => e.id).toSet()));
+  final received = {
+    for (final r in records)
+      for (final e in r.received) e.id,
+  };
+  if (received.isNotEmpty) receivedHistory.dispatch(RemoveHistoryEntriesAction(received));
+  if (answer.files && files.isNotEmpty) {
+    var failed = 0;
+    for (final e in files) {
+      if (!await deleteReceivedFile(e.path!)) failed++;
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(failed == 0 ? t.shareme.history.filesDeleted(n: files.length) : t.shareme.history.filesNotDeleted(n: failed)),
+          ),
+        );
+    }
+  }
+  return true;
+}
+
+/// Deletes one received file: a gallery entry (Android, content://media/...) or a file path. A file that is already gone counts
+/// as deleted; a document saved through the system folder picker (other content:// addresses) is left alone.
+Future<bool> deleteReceivedFile(String path) async {
+  try {
+    if (path.startsWith('content://media/')) {
+      await deleteMediaStoreFileAndroid(uri: path);
+      return true;
+    }
+    if (path.startsWith('content://')) return false;
+    final file = File(path);
+    if (file.existsSync()) await file.delete();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// "Delete N records?" with "Also delete the received files" (only when some of them have files)
+class _DeleteDialog extends StatefulWidget {
+  final int records;
+  final int files;
+
+  const _DeleteDialog({required this.records, required this.files});
+
+  @override
+  State<_DeleteDialog> createState() => _DeleteDialogState();
+}
+
+class _DeleteDialogState extends State<_DeleteDialog> {
+  bool _files = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.sm;
+    final h = t.shareme.history;
+    return AlertDialog(
+      title: Text(widget.records == 1 ? h.deleteTitle : h.deleteManyTitle(n: widget.records)),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_files ? h.deleteFilesBody : h.deleteBody, style: ShareMeText.body.copyWith(color: _files ? c.warn : c.ink2)),
+          if (widget.files > 0) ...[
+            const SizedBox(height: 8),
+            CheckboxListTile(
+              value: _files,
+              onChanged: (v) => setState(() => _files = v ?? false),
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: Text(
+                h.deleteFiles(n: widget.files),
+                style: ShareMeText.body.copyWith(color: c.ink),
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(h.cancel)),
+        // Delete uses amber, not red (red is reserved for the seal)
+        TextButton(
+          onPressed: () => Navigator.of(context).pop((files: _files)),
+          style: TextButton.styleFrom(foregroundColor: c.warn),
+          child: Text(h.delete),
+        ),
+      ],
+    );
   }
 }
 
@@ -555,6 +706,29 @@ class _FilterChip extends StatelessWidget {
 
 /// History row. Several photos or videos: a line of text and the pictures themselves; anything else: preview | title | time. The
 /// small arrow says whether it was received (green) or sent (orange).
+/// The round tick of a row while selecting
+class _Check extends StatelessWidget {
+  final bool on;
+
+  const _Check({required this.on});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.sm;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 150),
+      width: 22,
+      height: 22,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: on ? c.accent : Colors.transparent,
+        border: Border.all(color: on ? c.accent : c.ink3, width: 1.6),
+      ),
+      child: on ? const Icon(LucideIcons.check, size: 14, color: Colors.white) : null,
+    );
+  }
+}
+
 class HistoryRecordRow extends StatelessWidget {
   final HistoryRecord record;
   final bool isMine;
@@ -562,7 +736,13 @@ class HistoryRecordRow extends StatelessWidget {
   /// Whether to say which device it was (records with several devices)
   final bool showName;
 
-  const HistoryRecordRow({required this.record, required this.isMine, this.showName = true, super.key});
+  /// While selecting: whether this row is picked (null = not selecting)
+  final bool? selected;
+
+  /// Long-press / right click starts selecting with this row; while selecting, a tap picks or unpicks it
+  final VoidCallback? onSelect;
+
+  const HistoryRecordRow({required this.record, required this.isMine, this.showName = true, this.selected, this.onSelect, super.key});
 
   Future<void> _open(BuildContext context) async {
     final r = record;
@@ -680,10 +860,24 @@ class HistoryRecordRow extends StatelessWidget {
       );
     }
 
+    final picked = selected;
+    final select = onSelect ?? () => unawaited(deleteHistoryRecords(context, [r]));
     return InkWell(
-      onTap: () async => _open(context),
-      onLongPress: () async => _delete(context, r),
-      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13), child: content),
+      onTap: picked != null ? onSelect : () async => _open(context),
+      onLongPress: select,
+      onSecondaryTap: select,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+        child: picked == null
+            ? content
+            : Row(
+                children: [
+                  _Check(on: picked),
+                  const SizedBox(width: 12),
+                  Expanded(child: content),
+                ],
+              ),
+      ),
     );
   }
 }
@@ -922,7 +1116,7 @@ class SmHistoryBatchPage extends StatelessWidget {
             tooltip: t.shareme.history.deleteRecord,
             icon: Icon(LucideIcons.trash2, color: c.ink2),
             onPressed: () async {
-              await _delete(context, r);
+              await deleteHistoryRecords(context, [r]);
               if (context.mounted && !_stillExists(context, r)) Navigator.of(context).pop();
             },
           ),

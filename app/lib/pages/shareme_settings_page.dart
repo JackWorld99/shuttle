@@ -32,6 +32,7 @@ import 'package:localsend_app/widget/shareme/ambient.dart';
 import 'package:localsend_app/widget/shareme/confirm_remove_device.dart';
 import 'package:localsend_app/widget/shareme/device_avatar.dart';
 import 'package:localsend_app/widget/shareme/motion.dart';
+import 'package:localsend_app/widget/shareme/rename_dialog.dart';
 import 'package:localsend_app/widget/shareme/setting_rows.dart';
 import 'package:localsend_app/widget/shareme/sm_card.dart';
 import 'package:localsend_app/widget/shareme/sm_sheets.dart';
@@ -142,10 +143,7 @@ class _SmSettingsPageState extends State<SmSettingsPage> with Refena, WidgetsBin
   }
 
   Future<void> _rename(String current) async {
-    final name = await showDialog<String>(
-      context: context,
-      builder: (_) => _RenameDialog(current: current),
-    );
+    final name = await showRenameDialog(context, current: current, hint: t.shareme.settings.renameHint);
     final alias = name?.trim();
     if (alias == null || alias.isEmpty || alias == current || !mounted) return;
     await ref.notifier(settingsProvider).setAlias(alias);
@@ -195,6 +193,13 @@ class _SmSettingsPageState extends State<SmSettingsPage> with Refena, WidgetsBin
     }
   }
 
+  /// The name shown here for one of "my devices" (empty, or its own name, follows its own name again)
+  Future<void> _renameFavorite(FavoriteDevice f, Device? online) async {
+    final name = await showRenameDialog(context, current: f.alias, hint: t.shareme.home.renameHint);
+    if (name == null || !mounted) return;
+    renameMyDevice(ref, f.fingerprint, name, ownName: online?.alias ?? f.alias);
+  }
+
   Future<void> _onUpdate() async => startShuttleUpdate(context, ref);
 
   Future<void> _pickTheme() async {
@@ -221,10 +226,20 @@ class _SmSettingsPageState extends State<SmSettingsPage> with Refena, WidgetsBin
     final c = context.sm;
     final s = t.shareme.settings;
     final verifyPage = verified ? null : verifyPageFor(peerType: knownDeviceType(f.fingerprint), online: online);
-    final remove = PopupMenuButton<void>(
-      tooltip: s.remove,
+    final menu = PopupMenuButton<void>(
+      tooltip: s.moreShort,
       icon: Icon(LucideIcons.ellipsis, size: 20, color: c.ink3),
       itemBuilder: (context) => [
+        PopupMenuItem(
+          onTap: () async => _renameFavorite(f, online),
+          child: Row(
+            children: [
+              Icon(LucideIcons.pencil, size: 18, color: c.ink2),
+              const SizedBox(width: 12),
+              Text(s.rename, style: ShareMeText.body.copyWith(color: c.ink)),
+            ],
+          ),
+        ),
         PopupMenuItem(
           onTap: () async => _removeFavorite(f),
           child: Row(
@@ -249,12 +264,12 @@ class _SmSettingsPageState extends State<SmSettingsPage> with Refena, WidgetsBin
       titleStyle: ShareMeText.deviceNameSm.copyWith(color: online != null ? c.ink : c.ink2),
       subtitle: [online != null ? s.online : s.offline, if (!verified) t.shareme.home.unverified].join(' · '),
       trailing: verifyPage == null
-          ? remove
+          ? menu
           : Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextButton(onPressed: () async => context.push(verifyPage), child: Text(s.verify)),
-                remove,
+                menu,
               ],
             ),
     );
@@ -784,48 +799,6 @@ class _BackgroundPageState extends State<_BackgroundPage> with WidgetsBindingObs
           SmRowNote(s.backgroundLimit),
         ],
       ),
-    );
-  }
-}
-
-/// Owns its text controller, which must live until the dialog has faded out.
-class _RenameDialog extends StatefulWidget {
-  final String current;
-
-  const _RenameDialog({required this.current});
-
-  @override
-  State<_RenameDialog> createState() => _RenameDialogState();
-}
-
-class _RenameDialogState extends State<_RenameDialog> {
-  late final _controller = TextEditingController(text: widget.current);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(t.shareme.settings.rename),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        maxLength: 40,
-        decoration: InputDecoration(hintText: t.shareme.settings.renameHint, fillColor: context.sm.bg, counterText: ''),
-        onSubmitted: (v) => Navigator.of(context).pop(v),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(t.shareme.settings.cancel)),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(_controller.text),
-          style: TextButton.styleFrom(foregroundColor: context.sm.accent),
-          child: Text(t.shareme.settings.save),
-        ),
-      ],
     );
   }
 }
