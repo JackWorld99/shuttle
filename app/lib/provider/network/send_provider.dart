@@ -1,4 +1,6 @@
 import 'dart:async';
+
+import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/cross_file.dart';
@@ -13,7 +15,9 @@ import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/http_provider.dart';
+import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart' show isInsecureTrustedDevice;
+import 'package:localsend_app/provider/network/shareme_presence.dart' show askDeviceNow;
 import 'package:localsend_app/provider/network/shareme_reconnect_wake.dart';
 import 'package:localsend_app/provider/network/shareme_send_resume.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
@@ -86,21 +90,32 @@ class _ContinueWait {
   _WaitEnd? _pending;
   Completer<void>? _waiting;
   Device? _confirmed;
+  final String _receiver;
+  final bool _https;
+
+  /// Whether the receiver being confirmed ends the wait ([wait]'s early)
+  bool _receiverEnds = true;
 
   /// [receiver]: its fingerprint; [https]: whether the session is encrypted (a confirmation without encryption is not followed)
-  _ContinueWait(Stream<Device?> wakes, String receiver, {required bool https}) {
+  _ContinueWait(Stream<Device?> wakes, String receiver, {required bool https}) : _receiver = receiver, _https = https {
     _subscription = wakes.listen((device) {
       if (device != null && device.fingerprint != receiver) return;
-      // A network change counts for more: the attempts start over after it
-      _pending = device == null ? _WaitEnd.network : (_pending ?? _WaitEnd.receiver);
-      if (device != null && device.ip != null && device.https == https) {
-        // When it answers at several addresses at once (LAN and Tailscale), keep the LAN one: it is faster
-        final kept = _confirmed;
-        if (kept == null || isTailscaleIp(kept.ip!) || !isTailscaleIp(device.ip!)) _confirmed = device;
-      }
-      final waiting = _waiting;
-      if (waiting != null && !waiting.isCompleted) waiting.complete();
+      _note(device);
     });
+  }
+
+  /// This device's network changed (null), or the receiver was confirmed (it asked us, announced itself or answered)
+  void _note(Device? device) {
+    if (device != null && device.ip != null && device.https == _https) {
+      // When it answers at several addresses at once (LAN and Tailscale), keep the LAN one: it is faster
+      final kept = _confirmed;
+      if (kept == null || isTailscaleIp(kept.ip!) || !isTailscaleIp(device.ip!)) _confirmed = device;
+    }
+    if (device != null && !_receiverEnds) return;
+    // A network change counts for more: the attempts start over after it
+    _pending = device == null ? _WaitEnd.network : (_pending ?? _WaitEnd.receiver);
+    final waiting = _waiting;
+    if (waiting != null && !waiting.isCompleted) waiting.complete();
   }
 
   /// The receiver as it was last confirmed (at the address it answered or asked from), once; null if not confirmed since
@@ -110,22 +125,70 @@ class _ContinueWait {
     return confirmed;
   }
 
-  Future<_WaitEnd> wait(Duration delay) async {
+  /// Waits [delay]; ends early when this device's network changes, and when [early], also when the receiver is confirmed. Then
+  /// [ask] asks the receiver every [continueAskEvery] whether it is there, and its answer counts as confirmed too.
+  Future<_WaitEnd> wait(Duration delay, {bool early = true, Future<Device?> Function()? ask}) async {
+    _receiverEnds = early;
+    if (!early && _pending == _WaitEnd.receiver) _pending = null; // confirmed during the attempt that just failed
     if (_pending == null && delay > Duration.zero) {
       final waiting = _waiting = Completer<void>();
       final timer = Timer(delay, () {
         if (!waiting.isCompleted) waiting.complete();
       });
+      var asking = false;
+      final asks = !early || ask == null
+          ? null
+          : Timer.periodic(continueAskEvery, (_) async {
+              if (asking || waiting.isCompleted) return;
+              asking = true;
+              Device? answered;
+              try {
+                answered = await ask();
+              } catch (_) {}
+              asking = false;
+              if (answered != null && answered.fingerprint == _receiver && !waiting.isCompleted) _note(answered);
+            });
       await waiting.future;
       timer.cancel();
+      asks?.cancel();
       _waiting = null;
     }
+    _receiverEnds = true;
     final end = _pending ?? _WaitEnd.time;
     _pending = null;
     return end;
   }
 
   Future<void> close() => _subscription.cancel();
+}
+
+/// Shuttle: an upload being watched for getting stuck in the middle of a file (see [stuckAskAfter])
+class _UploadWatch {
+  final int taskId;
+
+  /// This device's addresses when the upload started ([connectionPathGone])
+  final List<String> localIpsAtStart;
+
+  DateTime lastProgress;
+
+  /// The upload moved since it started (a continued upload first waits for the receiver to read back what it has)
+  bool moved = false;
+
+  /// The progress first reported per file: reporting the starting point is not moving
+  final _seen = <String, double>{};
+
+  bool asking = false;
+  DateTime? lastAsked;
+
+  _UploadWatch(this.taskId, this.localIpsAtStart) : lastProgress = DateTime.now();
+
+  void progressed(String fileId, double progress) {
+    final before = _seen[fileId];
+    _seen[fileId] = progress;
+    if (before == null || progress <= before) return;
+    moved = true;
+    lastProgress = DateTime.now();
+  }
 }
 
 final sendProvider = NotifierProvider<SendNotifier, Map<String, SendSessionState>>((ref) {
@@ -144,6 +207,15 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
   /// is no longer waiting for a decision.
   /// Session ID -> Cancel token
   final _prepareUploadCancelTokens = <String, rust_cancel.RsCancellationToken>{};
+
+  /// Shuttle: uploads being watched for getting stuck, by session (see [stuckAskAfter])
+  final _watches = <String, _UploadWatch>{};
+  Timer? _stuckTimer;
+  StreamSubscription<Device?>? _stuckWakes;
+
+  /// Shuttle: sessions whose stuck connection was given up, with the receiver as it answered (null: this device lost its
+  /// path to it); read once by [_continueAfterLostConnection]
+  final _givenUp = <String, Device?>{};
 
   @override
   Map<String, SendSessionState> init() {
@@ -831,6 +903,8 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
         ],
       ),
     );
+    // Shuttle: only a send that can continue elsewhere is given up early (otherwise its files would just fail)
+    if (resumable) _watchUpload(sessionId, taskResult.taskId);
 
     try {
       await for (final event in taskResult.events) {
@@ -847,6 +921,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
                   progress: event.progress,
                 );
             _updateForegroundServiceProgress(sessionId);
+            _watches[sessionId]?.progressed(event.fileId, event.progress);
           case HttpUploadFileFinishedEvent():
             // set progress to 100% when successfully finished
             ref
@@ -898,6 +973,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
         ),
       );
     } finally {
+      _unwatchUpload(sessionId, taskResult.taskId);
       state = state.updateSession(
         sessionId: sessionId,
         state: (s) => s?.copyWith(
@@ -906,6 +982,97 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       );
     }
     return connectionLost;
+  }
+
+  void _watchUpload(String sessionId, int taskId) {
+    final network = ref.read(localIpProvider);
+    _watches[sessionId] = _UploadWatch(taskId, network.initialized ? network.localIps : const []);
+    _stuckTimer ??= Timer.periodic(stuckWatchTick, (_) => _checkStuck());
+    _stuckWakes ??= ref.read(reconnectWakeProvider).wakes.listen(_onWakeWhileUploading);
+  }
+
+  void _unwatchUpload(String sessionId, int taskId) {
+    if (_watches[sessionId]?.taskId == taskId) _watches.remove(sessionId);
+    if (_watches.isNotEmpty) return;
+    _stuckTimer?.cancel();
+    _stuckTimer = null;
+    unawaited(_stuckWakes?.cancel());
+    _stuckWakes = null;
+  }
+
+  /// Shuttle: looks at the uploads that stopped moving: given up when this device lost its path to the receiver, and the
+  /// receiver asked over a new connection when they stay stuck (see [stuckAskAfter])
+  void _checkStuck() {
+    final now = DateTime.now();
+    final network = ref.read(localIpProvider);
+    for (final MapEntry(key: sessionId, value: watch) in _watches.entries.toList()) {
+      final target = state[sessionId]?.target;
+      final ip = target?.ip;
+      if (target == null || ip == null || !watch.moved) continue;
+      final stuck = now.difference(watch.lastProgress);
+      if (stuck >= stuckPathGoneAfter && network.initialized && connectionPathGone(ip, before: watch.localIpsAtStart, now: network.localIps)) {
+        _giveUp(sessionId, 'this device lost its address on the way to $ip', null);
+        continue;
+      }
+      final lastAsked = watch.lastAsked;
+      if (stuck < stuckAskAfter || watch.asking || (lastAsked != null && now.difference(lastAsked) < stuckAskAfter)) continue;
+      watch
+        ..asking = true
+        ..lastAsked = now;
+      unawaited(() async {
+        Device? answered;
+        try {
+          answered = await askDeviceNow(ref, target);
+        } catch (e) {
+          _logger.info('Could not ask the receiver of $sessionId whether it is there', e);
+        }
+        watch.asking = false;
+        // Still the same upload, and still stuck?
+        if (answered == null || _watches[sessionId] != watch || DateTime.now().difference(watch.lastProgress) < stuckAskAfter) return;
+        _giveUp(
+          sessionId,
+          answered.ip == ip ? 'the receiver answers on a new connection' : 'the receiver answers at ${answered.ip}',
+          answered,
+        );
+      }());
+    }
+  }
+
+  /// Shuttle: this device's network changed (look again now), or a device got in touch: if it is the receiver of a stuck
+  /// upload, its connection is given up (sooner when it came from another address: it moved)
+  void _onWakeWhileUploading(Device? device) {
+    if (device == null) {
+      _checkStuck();
+      return;
+    }
+    final now = DateTime.now();
+    final ip = device.ip;
+    for (final MapEntry(key: sessionId, value: watch) in _watches.entries.toList()) {
+      final target = state[sessionId]?.target;
+      if (target == null || ip == null || !watch.moved || device.fingerprint != target.fingerprint || device.https != target.https) {
+        continue;
+      }
+      // From another address it moved; from Tailscale while the upload goes over the LAN it may just be its other address
+      final moved = ip != target.ip && !(isTailscaleIp(ip) && !isTailscaleIp(target.ip));
+      if (now.difference(watch.lastProgress) < (moved ? stuckMovedAfter : stuckAskAfter)) continue;
+      _giveUp(sessionId, moved ? 'the receiver is now at $ip' : 'the receiver got in touch on a new connection', device);
+    }
+  }
+
+  /// Shuttle: gives up the connection of [sessionId]'s upload: its files are reported as a lost connection and continue in a
+  /// new session ([_continueAfterLostConnection]), right away and at [answered]'s address when the receiver answered
+  void _giveUp(String sessionId, String why, Device? answered) {
+    final watch = _watches.remove(sessionId);
+    if (watch == null) return;
+    _logger.info('Giving up the stuck connection of $sessionId: $why');
+    _givenUp[sessionId] = answered;
+    ref.redux(parentIsolateProvider).dispatch(IsolateHttpUploadAbandonAction(taskId: watch.taskId));
+  }
+
+  /// Shuttle: whether the connection of [sessionId] was given up since the last call, and where the receiver answered
+  ({bool givenUp, Device? answered}) _takeGivenUp(String sessionId) {
+    final givenUp = _givenUp.containsKey(sessionId);
+    return (givenUp: givenUp, answered: _givenUp.remove(sessionId));
   }
 
   /// Shuttle: this device as the sender of a prepare-upload request.
@@ -995,8 +1162,18 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     try {
       var attempt = 0;
       var skipWait = immediate;
+      // Given up because the receiver answered elsewhere or on a new connection: try now, there
+      final givenUp = _takeGivenUp(sessionId);
+      if (givenUp.answered != null) {
+        skipWait = true;
+        _followReceiver(sessionId, givenUp.answered!);
+      }
       var sentBefore = _sentBytes(sessionId);
       final resumeNotifier = ref.notifier(sendResumeProvider);
+      // Whether the receiver being confirmed may end the next wait: not after an attempt it ended that still couldn't continue
+      // (the receiver answers but can't take the files yet, e.g. busy), so the attempts count and the waits don't shrink to the
+      // receiver's every request
+      var early = true;
       while (true) {
         final session = state[sessionId];
         if (session == null || session.status != SessionStatus.sending) return;
@@ -1017,7 +1194,16 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
         }
 
         resumeNotifier.update(sessionId, (r) => r.reconnectAttempt = attempt + 1);
-        final end = await waits.wait(skipWait ? Duration.zero : continueDelays[attempt]);
+        // Meanwhile the receiver is asked every couple of seconds. Measured 2026-12-04: after a Wi-Fi drop the first attempt came
+        // while the phone was still reconnecting and waited 10 s for its connection to time out, then 6 s for the next one
+        final end = await waits.wait(
+          skipWait ? Duration.zero : continueDelays[attempt],
+          early: early,
+          ask: () async {
+            final target = state[sessionId]?.target;
+            return target == null ? null : askDeviceNow(ref, target, timeout: continueAskTimeout);
+          },
+        );
         skipWait = false;
         switch (end) {
           case _WaitEnd.time:
@@ -1033,7 +1219,11 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
         if (confirmed != null) _followReceiver(sessionId, confirmed);
 
         final outcome = await _prepareContinuation(sessionId, unfinished);
-        if (outcome == _ContinueOutcome.retry) continue;
+        if (outcome == _ContinueOutcome.retry) {
+          early = end != _WaitEnd.receiver;
+          continue;
+        }
+        early = true;
         resumeNotifier.update(sessionId, (r) => r.reconnectAttempt = null);
         if (outcome == _ContinueOutcome.stop) return;
 
@@ -1049,6 +1239,11 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
         final sentNow = _sentBytes(sessionId);
         if (sentNow > sentBefore) attempt = 0;
         sentBefore = sentNow;
+        final givenUpAgain = _takeGivenUp(sessionId);
+        if (givenUpAgain.answered != null) {
+          skipWait = true;
+          _followReceiver(sessionId, givenUpAgain.answered!);
+        }
       }
     } finally {
       await waits.close();

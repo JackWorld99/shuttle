@@ -301,6 +301,37 @@ class IsolateHttpUploadCancelAction extends ReduxAction<IsolateController, Paren
   }
 }
 
+/// Shuttle: gives up the connection of an upload task that the sender found dead: its files fail as a lost connection
+/// (see [HttpUploadAbandonTask]), so the sender continues them in a new session.
+class IsolateHttpUploadAbandonAction extends ReduxAction<IsolateController, ParentIsolateState> {
+  final int taskId;
+
+  IsolateHttpUploadAbandonAction({
+    required this.taskId,
+  });
+
+  @override
+  ParentIsolateState reduce() {
+    final connection = state.httpUpload;
+    if (connection == null) {
+      throw StateError('httpUpload is not initialized');
+    }
+
+    connection.sendToIsolate(
+      SendToIsolateData(
+        syncState: null,
+        data: IsolateTask(
+          data: HttpUploadAbandonTask(
+            taskId: taskId,
+          ),
+        ),
+      ),
+    );
+
+    return state;
+  }
+}
+
 /// Starts the HTTP server and returns the stream of server events.
 /// The stream ends when the server is stopped via [IsolateHttpServerStopAction].
 class IsolateHttpServerStartAction extends ReduxActionWithResult<IsolateController, ParentIsolateState, Stream<HttpServerEvent>> {

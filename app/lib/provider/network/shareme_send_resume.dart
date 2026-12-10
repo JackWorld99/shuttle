@@ -1,6 +1,7 @@
 // Shuttle: continuing interrupted transfers (resume), sending side: what the send page needs to know about it.
 // The logic is in send_provider.dart. See docs/resume-transfer-design.md in the project folder.
 
+import 'package:localsend_app/util/shareme_pairing/pair_crypto.dart' show isTailscaleIp;
 import 'package:refena_flutter/refena_flutter.dart';
 
 /// Delays between the automatic attempts to continue after a lost connection: about 2 minutes in all, which covers a
@@ -15,6 +16,39 @@ const defaultContinueDelays = [
 
 /// The delays in use ([defaultContinueDelays]; tests shorten them).
 List<Duration> continueDelays = defaultContinueDelays;
+
+// Shuttle: an upload that stopped moving in the middle of a file is given up as soon as there is evidence that its connection
+// is dead, instead of only after the upload's own stall timeout (30 s, uploadStallTimeout). Measured 2026-11-28: after a Wi-Fi
+// drop most of the time to continue went into those 30 s (no reset arrives when the network just disappears). Evidence:
+// - this device lost the address it reached the receiver from (its Wi-Fi went away): [stuckPathGoneAfter]
+// - the receiver got in touch from another address (left the Wi-Fi for Tailscale, got a new address): [stuckMovedAfter]
+// - the receiver answers when asked over a new connection while the upload still doesn't move (the old connection died
+//   without a reset): asked after [stuckAskAfter], again every [stuckAskAfter] while it stays stuck
+// Only once the upload has moved since it started: a continued upload first waits while the receiver reads back the part it
+// already has (seconds for a large file), which is not a dead connection. Giving up a live connection would cost the same
+// read-back again, so the evidence has to be real; without any, the 30 s stall timeout still applies. Variables so tests can
+// shorten them.
+Duration stuckWatchTick = const Duration(seconds: 1);
+Duration stuckPathGoneAfter = const Duration(seconds: 2);
+Duration stuckMovedAfter = const Duration(seconds: 3);
+Duration stuckAskAfter = const Duration(seconds: 6);
+
+/// While waiting to continue, the receiver is asked this often whether it is there, each ask waiting at most
+/// [continueAskTimeout]; its answer starts the next attempt at once (variables so tests can shorten them)
+Duration continueAskEvery = const Duration(seconds: 2);
+Duration continueAskTimeout = const Duration(seconds: 2);
+
+/// Whether this device no longer has the address it most likely reached [receiverIp] from when the upload started: for a LAN
+/// address, the local addresses in the same /24 subnet ([before]) are all gone ([now]); for a Tailscale address, this device
+/// had a Tailscale address and has none now. Otherwise unknown (false): e.g. a larger company subnet, or loopback.
+bool connectionPathGone(String receiverIp, {required Iterable<String> before, required Iterable<String> now}) {
+  if (isTailscaleIp(receiverIp)) return before.any(isTailscaleIp) && !now.any(isTailscaleIp);
+  final parts = receiverIp.split('.');
+  if (parts.length != 4) return false;
+  final subnet = '${parts.take(3).join('.')}.';
+  final used = before.where((ip) => ip.startsWith(subnet)).toList();
+  return used.isNotEmpty && !used.any(now.contains);
+}
 
 /// The resume state of one send session.
 class SendResume {

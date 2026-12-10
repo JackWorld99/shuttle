@@ -5,14 +5,20 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:localsend_app/model/cross_file.dart';
+import 'package:localsend_app/model/persistence/favorite_device.dart';
+import 'package:localsend_app/model/persistence/paired_record.dart';
 import 'package:localsend_app/model/send_mode.dart';
+import 'package:localsend_app/model/state/network_state.dart';
 import 'package:localsend_app/model/state/settings_state.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
+import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/http_provider.dart';
+import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/network/shareme_reconnect_wake.dart';
 import 'package:localsend_app/provider/network/shareme_send_resume.dart';
+import 'package:localsend_app/provider/paired_devices_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/provider/send_queue_provider.dart' show QueueStep, classifyQueueResult;
 import 'package:localsend_app/provider/settings_provider.dart';
@@ -23,7 +29,8 @@ import 'package:localsend_isolates/model/file_type.dart';
 import 'package:localsend_isolates/model/session_status.dart';
 import 'package:localsend_isolates/rust/api/cancel.dart';
 import 'package:localsend_isolates/rust/api/http.dart';
-import 'package:localsend_isolates/rust/api/model.dart' show PrepareUploadRequestDto, PrepareUploadResponseDto, ProtocolType;
+import 'package:localsend_isolates/rust/api/model.dart'
+    show PrepareUploadRequestDto, PrepareUploadResponseDto, ProtocolType, RegisterDto, RegisterResponseDto;
 import 'package:localsend_isolates/rust/frb_generated.dart';
 import 'package:localsend_isolates/util/notification_strings.dart';
 import 'package:localsend_isolates/util/transfer_notification.dart';
@@ -55,6 +62,42 @@ class _TestSettingsService extends SettingsService {
   SettingsState init() => _Settings();
 }
 
+class _NoFavorites extends FavoritesService {
+  _NoFavorites(super.persistence);
+
+  @override
+  List<FavoriteDevice> init() => [];
+}
+
+class _NoPairedRecords extends PairedDevicesService {
+  _NoPairedRecords(super.persistence);
+
+  @override
+  List<PairedRecord> init() => [];
+}
+
+/// This device's addresses, as the test sets them (no polling, no platform calls)
+class _TestLocalIps extends LocalIpService {
+  final NetworkState initial;
+
+  _TestLocalIps(super.settingsService, this.initial);
+
+  @override
+  NetworkState init() => initial;
+
+  @override
+  get initialAction => null;
+}
+
+class _SetLocalIps extends ReduxAction<LocalIpService, NetworkState> {
+  final List<String> ips;
+
+  _SetLocalIps(this.ips);
+
+  @override
+  NetworkState reduce() => NetworkState(localIps: ips, initialized: true);
+}
+
 class _CancellationToken extends Fake implements RsCancellationToken {
   @override
   void cancel() {}
@@ -73,7 +116,25 @@ class _Receiver extends Fake implements RsHttpClient {
   /// The address each request went to
   final ips = <String>[];
 
+  /// Whether it answers when asked whether it is there (register), and the addresses it was asked at
+  bool answersRegister = false;
+  final registerIps = <String>[];
+
   _Receiver(this.answers);
+
+  @override
+  Future<ResultWithPublicKeyRegisterResponseDto> register({
+    required ProtocolType protocol,
+    required String ip,
+    required int port,
+    required RegisterDto payload,
+  }) async {
+    registerIps.add(ip);
+    if (!answersRegister) throw const RsHttpClientError.reqwest('connection refused');
+    return const ResultWithPublicKeyRegisterResponseDto(
+      body: RegisterResponseDto(alias: 'Nice Banana', version: '2.1', deviceModel: 'Pixel', token: 'target', hasWebInterface: false),
+    );
+  }
 
   @override
   Future<PrepareUploadResult> prepareUpload({
@@ -113,6 +174,10 @@ void main() {
   late List<List<HttpUploadEvent> Function()> uploadScripts;
   late RefenaHistoryObserver observer;
 
+  /// Upload tasks (numbered from 1) that report their events and then nothing more, until the sender gives the connection up
+  late Set<int> stuckTasks;
+  final openUploads = <int, StreamController<HttpUploadEvent>>{};
+
   setUpAll(() {
     RustLib.initMock(api: _RustLibApi());
     TransferNotification.init(
@@ -133,31 +198,56 @@ void main() {
 
   setUp(() {
     continueDelays = const [Duration.zero, Duration.zero, Duration.zero];
+    stuckTasks = {};
+    openUploads.clear();
   });
 
   tearDown(() {
     continueDelays = defaultContinueDelays;
   });
 
-  RefenaContainer container(_Receiver receiver) {
+  RefenaContainer container(_Receiver receiver, {List<String>? localIps}) {
     var task = 0;
     observer = RefenaHistoryObserver.only(actionDispatched: true);
     return RefenaContainer(
       observers: [observer],
       overrides: [
         persistenceProvider.overrideWithValue(MockPersistenceService()),
+        // Read when a stuck upload asks the receiver at its remembered addresses: none here
+        favoritesProvider.overrideWithNotifier((ref) => _NoFavorites(MockPersistenceService())),
+        pairedDevicesProvider.overrideWithNotifier((ref) => _NoPairedRecords(MockPersistenceService())),
         settingsProvider.overrideWithNotifier((ref) => _TestSettingsService(MockPersistenceService())),
         httpProvider.overrideWithBuilder((_) => _HttpClientCollection(receiver)),
         // A network change wakes only once here (no timers left running after a test)
         reconnectWakeProvider.overrideWithValue(ReconnectWake(times: const [Duration.zero])),
         deviceFullInfoProvider.overrideWithBuilder((_) => _createDevice(fingerprint: 'self')),
+        localIpProvider.overrideWithNotifier(
+          (ref) => _TestLocalIps(ref.notifier(settingsProvider), NetworkState(localIps: localIps ?? const [], initialized: localIps != null)),
+        ),
         parentIsolateProvider.overrideWithReducer(
           notifier: (_) => IsolateController(initialState: ParentIsolateState.initial(_SyncState())),
           reducer: {
             IsolateHttpUploadFilesAction: (state) {
               final events = uploadScripts[task]();
               task++;
-              return (state, IsolateHttpUploadActionResult(taskId: task, events: Stream.fromIterable(events)));
+              if (!stuckTasks.contains(task)) {
+                return (state, IsolateHttpUploadActionResult(taskId: task, events: Stream.fromIterable(events)));
+              }
+              final controller = StreamController<HttpUploadEvent>();
+              events.forEach(controller.add);
+              openUploads[task] = controller;
+              return (state, IsolateHttpUploadActionResult(taskId: task, events: controller.stream));
+            },
+            // As the upload isolate does: the running upload fails as a lost connection
+            IsolateHttpUploadAbandonAction: (state) {
+              for (final controller in openUploads.values) {
+                controller.add(
+                  HttpUploadFileFailedEvent(fileId: 'file-1', error: 'The connection stopped responding', connectionLost: true),
+                );
+                unawaited(controller.close());
+              }
+              openUploads.clear();
+              return state;
             },
           },
         ),
@@ -510,6 +600,231 @@ void main() {
       expect(receiver.ips, ['192.168.1.2', '192.168.1.2', '192.168.1.20']);
       expect(uploads().last.device.ip, '192.168.1.20');
       expect(uploads().last.device.https, isTrue);
+    });
+  });
+
+  group('asking the receiver while waiting to continue, instead of waiting for the next attempt', () {
+    // Measured 2026-12-04: after a Wi-Fi drop the phone was back, but the next attempt was only due seconds later
+    const longWait = Duration(hours: 1);
+    List<HttpUploadEvent> lost() => [HttpUploadFileFailedEvent(fileId: 'file-1', error: 'connection abort', connectionLost: true)];
+    List<HttpUploadEvent> finished() => [HttpUploadFileFinishedEvent(fileId: 'file-1')];
+    late (Duration, Duration) defaults;
+
+    setUp(() {
+      defaults = (continueAskEvery, continueAskTimeout);
+      continueAskEvery = const Duration(milliseconds: 20);
+      continueAskTimeout = const Duration(milliseconds: 200);
+    });
+
+    tearDown(() {
+      continueAskEvery = defaults.$1;
+      continueAskTimeout = defaults.$2;
+    });
+
+    test('the receiver answers: the file continues right away', () async {
+      continueDelays = const [longWait, longWait, longWait];
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        (payload) => _accepted('remote-2', 'file-1', 'token-2', 600),
+      ]);
+      uploadScripts = [lost, finished];
+      final ref = container(receiver, localIps: ['192.168.1.5']);
+      final sending = sendFile(ref);
+
+      await _until(() => receiver.registerIps.length >= 2); // asked, no answer yet
+      expect(receiver.requests, hasLength(1));
+      receiver.answersRegister = true;
+      await sending.timeout(const Duration(seconds: 5));
+
+      expect(receiver.requests, hasLength(2));
+      expect(receiver.requests[1].shuttleResume?.resumeOf, 'remote-1');
+      expect(uploads().last.files.single.resumeOffset, 600);
+      expect(ref.read(sendProvider), isEmpty);
+    });
+
+    test('a receiver that answers but cannot take the files yet (busy): the attempts still count, then "Continue sending"', () async {
+      continueDelays = const [Duration(milliseconds: 150), Duration(milliseconds: 150), Duration(milliseconds: 150)];
+      Never busy(PrepareUploadRequestDto _) => throw const RsHttpClientError.statusCode(status: 409);
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        for (var i = 0; i < 30; i++) busy,
+      ])..answersRegister = true;
+      uploadScripts = [lost];
+      final ref = container(receiver);
+
+      await sendFile(ref).timeout(const Duration(seconds: 5));
+
+      // Each attempt at most twice: once right after the receiver answered, then after its full wait
+      expect(receiver.requests.length, inInclusiveRange(1 + continueDelays.length, 1 + 2 * continueDelays.length));
+      expect(ref.read(sendResumeProvider).get('session-1')!.canContinue, isTrue);
+    });
+
+    test('the same holds for a receiver that keeps getting in touch while it is busy', () async {
+      continueDelays = const [Duration(milliseconds: 150), Duration(milliseconds: 150), Duration(milliseconds: 150)];
+      Never busy(PrepareUploadRequestDto _) => throw const RsHttpClientError.statusCode(status: 409);
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        for (var i = 0; i < 30; i++) busy,
+      ]);
+      uploadScripts = [lost];
+      final ref = container(receiver);
+      final wakes = Timer.periodic(
+        const Duration(milliseconds: 10),
+        (_) => ref.read(reconnectWakeProvider).deviceConfirmed(_createDevice(fingerprint: 'target')),
+      );
+      addTearDown(wakes.cancel);
+
+      await sendFile(ref).timeout(const Duration(seconds: 5));
+
+      expect(receiver.requests.length, inInclusiveRange(1 + continueDelays.length, 1 + 2 * continueDelays.length));
+      expect(ref.read(sendResumeProvider).get('session-1')!.canContinue, isTrue);
+    });
+  });
+
+  group('giving up a stuck connection early, instead of after the 30 s stall timeout', () {
+    // Measured 2026-11-28: after a Wi-Fi drop, most of the time to continue went into the upload's own 30 s stall timeout
+    const longWait = Duration(hours: 1);
+    List<HttpUploadEvent> movedThenStuck() => [
+      HttpUploadFileStartedEvent(fileId: 'file-1'),
+      HttpUploadFileProgressEvent(fileId: 'file-1', progress: 0.2),
+      HttpUploadFileProgressEvent(fileId: 'file-1', progress: 0.4),
+    ];
+    List<HttpUploadEvent> finished() => [HttpUploadFileFinishedEvent(fileId: 'file-1')];
+    bool gaveUp(RefenaContainer ref) => observer.dispatchedActions.whereType<IsolateHttpUploadAbandonAction>().isNotEmpty;
+    late (Duration, Duration, Duration, Duration) defaults;
+
+    setUp(() {
+      defaults = (stuckWatchTick, stuckPathGoneAfter, stuckMovedAfter, stuckAskAfter);
+      stuckWatchTick = const Duration(milliseconds: 20);
+      stuckPathGoneAfter = const Duration(milliseconds: 60);
+      stuckMovedAfter = const Duration(milliseconds: 60);
+      stuckAskAfter = const Duration(milliseconds: 200);
+      // The next attempt would wait an hour: these tests show that it doesn't
+      continueDelays = const [longWait, longWait, longWait];
+    });
+
+    tearDown(() {
+      stuckWatchTick = defaults.$1;
+      stuckPathGoneAfter = defaults.$2;
+      stuckMovedAfter = defaults.$3;
+      stuckAskAfter = defaults.$4;
+    });
+
+    Future<void> endStuckUpload() async {
+      for (final controller in openUploads.values) {
+        finished().forEach(controller.add);
+        await controller.close();
+      }
+      openUploads.clear();
+    }
+
+    test('the receiver gets in touch from another address: given up, and the file continues there at once', () async {
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        (payload) => _accepted('remote-2', 'file-1', 'token-2', 400),
+      ]);
+      uploadScripts = [movedThenStuck, finished];
+      stuckTasks = {1};
+      final ref = container(receiver);
+      final sending = sendFile(ref);
+
+      await _until(() => uploads().length == 1);
+      await Future<void>.delayed(const Duration(milliseconds: 120)); // stuck for longer than stuckMovedAfter
+      ref.read(reconnectWakeProvider).deviceConfirmed(_createDevice(fingerprint: 'target', ip: '192.168.1.77'));
+      await sending.timeout(const Duration(seconds: 5));
+
+      expect(gaveUp(ref), isTrue);
+      expect(receiver.ips, ['192.168.1.2', '192.168.1.77']);
+      expect(receiver.requests[1].shuttleResume?.resumeOf, 'remote-1');
+      expect(uploads().last.files.single.resumeOffset, 400);
+      expect(ref.read(sendProvider), isEmpty);
+    });
+
+    test('the receiver answers when asked over a new connection: given up, and the file continues right away', () async {
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        (payload) => _accepted('remote-2', 'file-1', 'token-2', 400),
+      ])..answersRegister = true;
+      uploadScripts = [movedThenStuck, finished];
+      stuckTasks = {1};
+      final ref = container(receiver);
+
+      await sendFile(ref).timeout(const Duration(seconds: 5));
+
+      expect(gaveUp(ref), isTrue);
+      expect(receiver.registerIps, contains('192.168.1.2'));
+      expect(receiver.ips, ['192.168.1.2', '192.168.1.2']);
+      expect(uploads().last.files.single.resumeOffset, 400);
+      expect(ref.read(sendProvider), isEmpty);
+    });
+
+    test('this device lost its address on the way to the receiver (left the Wi-Fi): given up at once', () async {
+      final receiver = _Receiver([
+        (payload) => _accepted('remote-1', 'file-1', 'token-1', 0),
+        (payload) => _accepted('remote-2', 'file-1', 'token-2', 400),
+      ]);
+      uploadScripts = [movedThenStuck, finished];
+      stuckTasks = {1};
+      final ref = container(receiver, localIps: ['192.168.1.5', '100.64.1.2']);
+      final sending = sendFile(ref);
+
+      await _until(() => uploads().length == 1);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      ref.redux(localIpProvider).dispatch(_SetLocalIps(['100.64.1.2']));
+      await _until(() => gaveUp(ref));
+      // Then it waits for the network, not for the upload's 30 s: back on the Wi-Fi, the file continues
+      expect(receiver.requests, hasLength(1));
+      ref.redux(localIpProvider).dispatch(_SetLocalIps(['192.168.1.5', '100.64.1.2']));
+      ref.read(reconnectWakeProvider).networkChanged();
+      await sending.timeout(const Duration(seconds: 5));
+
+      expect(receiver.requests, hasLength(2));
+      expect(uploads().last.files.single.resumeOffset, 400);
+      expect(ref.read(sendProvider), isEmpty);
+    });
+
+    test("a receiver that doesn't answer is left to the upload's own timeout", () async {
+      final receiver = _Receiver([(payload) => _accepted('remote-1', 'file-1', 'token-1', 0)]);
+      uploadScripts = [movedThenStuck];
+      stuckTasks = {1};
+      final ref = container(receiver);
+      final sending = sendFile(ref);
+
+      await _until(() => receiver.registerIps.length >= 2); // asked twice, no answer
+      expect(gaveUp(ref), isFalse);
+      await endStuckUpload();
+      await sending.timeout(const Duration(seconds: 5));
+      expect(receiver.requests, hasLength(1));
+    });
+
+    test('an upload that has not moved since it started is not given up (the receiver may still be reading back its part)', () async {
+      final receiver = _Receiver([(payload) => _accepted('remote-1', 'file-1', 'token-1', 0)])..answersRegister = true;
+      uploadScripts = [
+        () => [HttpUploadFileStartedEvent(fileId: 'file-1'), HttpUploadFileProgressEvent(fileId: 'file-1', progress: 0.4)],
+      ];
+      stuckTasks = {1};
+      final ref = container(receiver);
+      final sending = sendFile(ref);
+
+      await _until(() => uploads().length == 1);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      ref.read(reconnectWakeProvider).deviceConfirmed(_createDevice(fingerprint: 'target', ip: '192.168.1.77'));
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(gaveUp(ref), isFalse);
+      expect(receiver.registerIps, isEmpty, reason: 'not even asked');
+      await endStuckUpload();
+      await sending.timeout(const Duration(seconds: 5));
+    });
+
+    test('whether this device lost the address it reached the receiver from', () {
+      bool gone(String receiver, List<String> before, List<String> now) => connectionPathGone(receiver, before: before, now: now);
+      expect(gone('192.168.0.11', ['192.168.0.5', '100.64.1.2'], ['100.64.1.2']), isTrue, reason: 'left the Wi-Fi');
+      expect(gone('192.168.0.11', ['192.168.0.5'], ['192.168.0.9']), isTrue, reason: 'a new address: the old connection is gone');
+      expect(gone('192.168.0.11', ['192.168.0.5'], ['192.168.0.5', '10.0.0.3']), isFalse, reason: 'still there');
+      expect(gone('10.1.6.20', ['10.1.5.4'], []), isFalse, reason: 'not in its /24 (a larger subnet): unknown');
+      expect(gone('100.100.253.90', ['192.168.0.5', '100.114.181.103'], ['192.168.0.5']), isTrue, reason: 'Tailscale went away');
+      expect(gone('100.100.253.90', ['192.168.0.5'], ['192.168.0.5']), isFalse, reason: 'had no Tailscale address: unknown');
+      expect(gone('127.0.0.1', ['192.168.0.5'], []), isFalse);
     });
   });
 

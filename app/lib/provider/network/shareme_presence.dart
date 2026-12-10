@@ -319,6 +319,36 @@ Future<Device?> searchMoved(
   return null;
 }
 
+/// Shuttle: asks [device] over a new connection whether it is there, at its current and its remembered addresses (pinned to its
+/// certificate with encryption, so nobody else at an address counts). Returns it as it answered: at its current address if it
+/// answers there, else on the LAN, else over Tailscale; null if it doesn't answer within [timeout]. Used while a transfer with it
+/// is interrupted: by the sender to notice when it can continue, and by the receiver, whose request is what lets the sender
+/// reach it again (see send_provider.dart and receive_controller.dart).
+Future<Device?> askDeviceNow(Ref ref, Device device, {Duration timeout = const Duration(seconds: 3)}) async {
+  final ip = device.ip;
+  if (ip == null) return null;
+  final http = ref.read(httpProvider);
+  final client = device.https ? http.pinnedTo(device.fingerprint, timeoutMs: timeout.inMilliseconds) : http.discovery;
+  final payload = ref.read(deviceFullInfoProvider).toRegisterDto();
+  final favorite = ref.read(favoritesProvider).firstWhereOrNull((f) => f.fingerprint == device.fingerprint);
+  final record = ref.read(pairedDevicesProvider).firstWhereOrNull((r) => r.fingerprint == device.fingerprint);
+  final ips = {ip, ?favorite?.ip, ...?record?.addresses};
+  Future<Device?> ask(String at) async {
+    try {
+      final response = await client
+          .register(protocol: device.https ? ProtocolType.https : ProtocolType.http, ip: at, port: device.port, payload: payload)
+          .timeout(timeout + const Duration(seconds: 1));
+      final answered = response.body.toDevice(at, device.port, device.https);
+      return answered.fingerprint == device.fingerprint ? answered : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  final answered = (await Future.wait(ips.map(ask))).whereType<Device>().toList();
+  return answered.firstWhereOrNull((d) => d.ip == ip) ?? answered.firstWhereOrNull((d) => !isTailscaleIp(d.ip)) ?? answered.firstOrNull;
+}
+
 /// One set of fingerprint-pinned clients per certificate identity, so they aren't rebuilt every 20 seconds (when the local
 /// certificate changes, httpProvider provides a new instance and these follow); and one with the shorter timeout of
 /// [searchMoved]

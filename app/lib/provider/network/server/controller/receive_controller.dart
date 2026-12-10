@@ -21,6 +21,7 @@ import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/network/server/server_utils.dart';
 import 'package:localsend_app/provider/network/shareme_presence.dart';
+import 'package:localsend_app/provider/network/shareme_stalled_receive.dart';
 import 'package:localsend_app/provider/paired_devices_provider.dart';
 import 'package:localsend_app/provider/receive_history_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
@@ -87,6 +88,24 @@ class ReceiveController {
 
   /// Shuttle: the last accepted request that can be continued (resume extension).
   _AcceptedRequest? _lastAccepted;
+
+  /// Shuttle: the session whose file stopped because the connection was lost, with the part that arrived kept for a continuation
+  String? _interruptedSession;
+
+  /// Shuttle: asks the sender of the incoming transfer whether it is there when no data arrives (shareme_stalled_receive.dart)
+  late final _stallWatch = StalledReceiveWatch(
+    current: () {
+      final session = server.getStateOrNull()?.session;
+      if (session == null || !watchesReceive(session.status, interrupted: _interruptedSession == session.sessionId)) return null;
+      return (sender: session.sender, idle: ReceiveContinuation.idleFor(session.sessionId));
+    },
+    isMine: (fingerprint) => server.ref.read(favoritesProvider).any((f) => f.fingerprint == fingerprint),
+    ask: (sender) async {
+      _logger.info('Stalled transfer: asking its sender at ${sender.ip} whether it is there');
+      final answered = await askDeviceNow(server.ref, sender, timeout: receiveAskTimeout);
+      if (answered != null) _logger.info('The sender of the stalled transfer answered at ${answered.ip}');
+    },
+  );
 
   /// A device registered itself on this server.
   Future<void> onRegister(HttpServerRegisterEvent event) async {
@@ -373,6 +392,7 @@ class ReceiveController {
     // Shuttle: counted for every session, also one being replaced by its continuation
     server.ref.read(resumeStoreProvider).onUploadStarted(event.sessionId);
     ReceiveContinuation.touch(event.sessionId);
+    _stallWatch.start();
 
     final receiveState = server.getStateOrNull()?.session;
     const allowedStates = {SessionStatus.sending, SessionStatus.finishedWithErrors};
@@ -532,6 +552,7 @@ class ReceiveController {
       server.ref.notifier(fileTransferProvider).setStatus(sessionId: event.sessionId, fileId: fileId, status: FileStatus.failed);
       // Shuttle: the part that arrived is kept for a continuation; say so instead of the technical error
       final partialSaved = event.partialSaved;
+      if (partialSaved != null) _interruptedSession = event.sessionId;
       final size = receivingFile.file.size;
       final message = partialSaved != null && size > 0 ? t.shareme.resume.receiveKept(percent: (partialSaved * 100 ~/ size).clamp(1, 99)) : error;
       server.setState(
@@ -1015,6 +1036,7 @@ class ReceiveController {
     if (sessionId == null) {
       return;
     }
+    _stallWatch.stop();
     _announceFree();
 
     TransferNotification.stop(sessionId);

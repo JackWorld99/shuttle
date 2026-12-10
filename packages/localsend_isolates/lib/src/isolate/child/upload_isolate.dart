@@ -75,6 +75,16 @@ class HttpUploadCancelTask implements BaseHttpUploadTask {
   HttpUploadCancelTask({required this.taskId});
 }
 
+/// Shuttle: the sender found the connection of [taskId] dead before the upload
+/// noticed (its own stall timeout is 30 s): the running uploads are aborted and
+/// reported as a lost connection, so the sender continues them (resume) instead
+/// of treating them as canceled.
+class HttpUploadAbandonTask implements BaseHttpUploadTask {
+  final int taskId;
+
+  HttpUploadAbandonTask({required this.taskId});
+}
+
 /// A message sent from the upload isolate to the main isolate
 /// reporting the state of a single file of a [HttpUploadFilesTask].
 sealed class HttpUploadEvent {
@@ -126,6 +136,9 @@ bool isLostConnection(Object error) => error is RsHttpClientError_Reqwest || err
 /// Task ID -> CancelToken
 final _cancelTokenProvider = Provider((ref) => <int, RsCancellationToken>{});
 
+/// Shuttle: tasks whose connection was given up ([HttpUploadAbandonTask])
+final _abandonedProvider = Provider((ref) => <int>{});
+
 Future<void> setupHttpUploadIsolate(
   Stream<SendToIsolateData<IsolateTask<BaseHttpUploadTask>>> receiveFromMain,
   void Function(IsolateTaskStreamResult<HttpUploadEvent>) sendToMain,
@@ -153,6 +166,13 @@ Future<void> setupHttpUploadIsolate(
           final cancelToken = ref.read(_cancelTokenProvider)[task.taskId];
           cancelToken?.cancel();
           ref.read(_cancelTokenProvider).remove(task.taskId);
+          return;
+        case HttpUploadAbandonTask task:
+          // The token stays registered: files that start afterwards fail at once and are reported as lost too
+          final cancelToken = ref.read(_cancelTokenProvider)[task.taskId];
+          if (cancelToken == null) return; // already over
+          ref.read(_abandonedProvider).add(task.taskId);
+          cancelToken.cancel();
           return;
       }
 
@@ -243,7 +263,8 @@ Future<void> setupHttpUploadIsolate(
               ),
             );
           } catch (e) {
-            final lost = isLostConnection(e);
+            final abandoned = ref.read(_abandonedProvider).contains(task.id);
+            final lost = abandoned || isLostConnection(e);
             if (lost) {
               connectionLost = true;
             }
@@ -252,7 +273,7 @@ Future<void> setupHttpUploadIsolate(
                 id: task.id,
                 data: HttpUploadFileFailedEvent(
                   fileId: file.fileId,
-                  error: e.humanErrorMessage,
+                  error: abandoned ? 'The connection stopped responding' : e.humanErrorMessage,
                   connectionLost: lost,
                 ),
               ),
@@ -267,6 +288,7 @@ Future<void> setupHttpUploadIsolate(
         );
       } finally {
         ref.read(_cancelTokenProvider).remove(task.id);
+        ref.read(_abandonedProvider).remove(task.id);
       }
     },
   );
