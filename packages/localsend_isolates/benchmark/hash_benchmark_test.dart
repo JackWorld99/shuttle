@@ -1,6 +1,8 @@
-// Measures how long the sender needs to checksum a batch of files before the
-// prepare-upload request can be sent: the old one-file-after-another loop
-// against [calculateFileHashes] with several concurrency limits.
+// Measures how long the sender needs to checksum files before the
+// prepare-upload request can be sent: a batch of photos (the old
+// one-file-after-another loop against [calculateFileHashes] with several
+// concurrency limits) and one big video, which only the read size of the
+// Rust side can speed up.
 //
 // Not part of `flutter test` (it lives outside test/). It needs the real Rust
 // library, built from the repository root with
@@ -9,10 +11,10 @@
 //   flutter test benchmark/hash_benchmark_test.dart
 // RUST_LIB may point to another build of the library.
 //
-// The 200 files of 2.5 MiB (500 MiB, like a batch of photos) are generated
-// once into build/hash_bench and reused, so every run after the first one
-// reads them from the OS file cache: the numbers show the hashing and the
-// per-file overhead, not the speed of the disk.
+// The 200 files of 2.5 MiB (500 MiB, like a batch of photos) and the 2 GiB
+// file are generated once into build/hash_bench and reused, so every run after
+// the first one reads them from the OS file cache: the numbers show the
+// hashing and the per-read and per-file overhead, not the speed of the disk.
 @Timeout.none
 library;
 
@@ -29,6 +31,7 @@ import 'package:localsend_isolates/util/file_hash.dart';
 const _fileCount = 200;
 const _fileSize = 5 * 512 * 1024;
 const _rounds = 5;
+const _bigSize = 2 << 30;
 
 String _defaultLibrary() {
   final name = Platform.isWindows
@@ -55,6 +58,24 @@ List<String> _prepareFiles() {
     paths.add(file.absolute.path);
   }
   return paths;
+}
+
+String _prepareBigFile() {
+  final file = File('build/hash_bench/video.bin');
+  if (!file.existsSync() || file.lengthSync() != _bigSize) {
+    final random = Random(20261218);
+    final block = Uint8List(1 << 20);
+    final words = block.buffer.asUint32List();
+    final raf = file.openSync(mode: FileMode.write);
+    for (var i = 0; i < _bigSize >> 20; i++) {
+      for (var j = 0; j < words.length; j++) {
+        words[j] = random.nextInt(1 << 32);
+      }
+      raf.writeFromSync(block);
+    }
+    raf.closeSync();
+  }
+  return file.absolute.path;
 }
 
 /// The loop the sender used before: one file after another.
@@ -110,6 +131,19 @@ void main() {
         expect(hashes, reference, reason: name);
         times[name]!.add(watch.elapsedMilliseconds);
       }
+    }
+
+    // One big file: a single hash, so concurrency does not help.
+    final big = _prepareBigFile();
+    final bigReference = (await _serial([big])).single; // warm-up, as above
+    final bigName = 'one ${_bigSize >> 30} GiB file';
+    times[bigName] = [];
+    for (var round = 0; round < _rounds; round++) {
+      final watch = Stopwatch()..start();
+      final hash = (await _serial([big])).single;
+      watch.stop();
+      expect(hash, bigReference, reason: bigName);
+      times[bigName]!.add(watch.elapsedMilliseconds);
     }
 
     // ignore: avoid_print

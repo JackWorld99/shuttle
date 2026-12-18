@@ -8,10 +8,10 @@ import 'package:pool/pool.dart';
 
 /// How many files [calculateFileHashes] hashes at the same time by default.
 ///
-/// The hashing runs on the Rust async runtime, which is shared with the HTTP
-/// server and client, so only half of the cores are used, and at most 4.
-/// Each running hash holds one 512 KiB read buffer; files are never loaded
-/// into memory as a whole.
+/// The hashing runs on Rust's blocking threads, next to the HTTP server and
+/// client, so only half of the cores are used, and at most 4.
+/// Each running hash holds one 4 MiB read buffer, which its thread keeps for
+/// the next file; files are never loaded into memory as a whole.
 int get defaultHashConcurrency => (Platform.numberOfProcessors ~/ 2).clamp(1, 4);
 
 /// The content of a file to hash with [calculateFileHashes]:

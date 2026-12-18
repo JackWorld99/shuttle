@@ -28,7 +28,7 @@ async fn hash_file_from_path() {
 /// reporting the cumulative progress after each of them.
 #[tokio::test]
 async fn hash_large_file_from_path() {
-    let content: Vec<u8> = (0..2_000_000).map(|i| (i % 251) as u8).collect();
+    let content: Vec<u8> = (0..10_000_000).map(|i| (i % 251) as u8).collect();
     let path = std::env::temp_dir().join(format!("localsend-hash-{}", uuid::Uuid::new_v4()));
     tokio::fs::write(&path, &content).await.unwrap();
 
@@ -67,6 +67,26 @@ async fn hash_cancelled_while_reading() {
     let result = handle.await.unwrap();
 
     assert!(matches!(result, Err(HashError::Cancelled)));
+}
+
+/// Hashing a file must stop when the token is cancelled after the first read.
+#[tokio::test]
+async fn hash_file_cancelled_while_reading() {
+    let content = vec![7u8; 20_000_000];
+    let path = std::env::temp_dir().join(format!("localsend-hash-{}", uuid::Uuid::new_v4()));
+    tokio::fs::write(&path, &content).await.unwrap();
+    let cancel_token = CancellationToken::new();
+
+    let reads = std::sync::Mutex::new(0);
+    let result = sha256_file_content(FileContent::Path(path.clone()), &cancel_token, |_| {
+        *reads.lock().unwrap() += 1;
+        cancel_token.cancel();
+    })
+    .await;
+
+    assert!(matches!(result, Err(HashError::Cancelled)));
+    assert_eq!(*reads.lock().unwrap(), 1);
+    tokio::fs::remove_file(&path).await.unwrap();
 }
 
 /// A token that is already cancelled must not start reading at all.
