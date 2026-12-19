@@ -772,7 +772,10 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 30));
       ref.redux(localIpProvider).dispatch(_SetLocalIps(['100.64.1.2']));
       await _until(() => gaveUp(ref));
-      // Then it waits for the network, not for the upload's 30 s: back on the Wi-Fi, the file continues
+      // Then it waits for the network, not for the upload's 30 s: back on the Wi-Fi, the file continues. Back only once it
+      // waits: a change before that isn't seen by the wait, and here it is signalled once (outside tests also after 5, 15 and
+      // 30 s, and the receiver is asked every 2 s). On a slow CI runner it came too early (2026-12-18).
+      await _until(() => reconnecting(ref));
       expect(receiver.requests, hasLength(1));
       ref.redux(localIpProvider).dispatch(_SetLocalIps(['192.168.1.5', '100.64.1.2']));
       ref.read(reconnectWakeProvider).networkChanged();
