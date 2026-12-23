@@ -17,11 +17,11 @@ import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/http_provider.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart' show isInsecureTrustedDevice;
-import 'package:localsend_app/provider/network/shareme_presence.dart' show askDeviceNow;
+import 'package:localsend_app/provider/network/shareme_presence.dart' show askDeviceNow, movedTo, rememberedIps;
 import 'package:localsend_app/provider/network/shareme_reconnect_wake.dart';
 import 'package:localsend_app/provider/network/shareme_send_resume.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
-import 'package:localsend_app/provider/send_queue_provider.dart' show QueueSendResult;
+import 'package:localsend_app/provider/send_queue_provider.dart' show QueueSendResult, isRemoteDevice;
 import 'package:localsend_app/provider/sent_history_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/message_preview.dart';
@@ -251,6 +251,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
   ///
   /// Shuttle: [sessionId] and [fileIds] let the send queue pick the IDs (to match files back to its entries); with [askPin] false a
   /// receiver that wants a PIN ends the send with [needsPinMessage] instead of opening the PIN dialog (no dialog popping up hours later).
+  /// With [remote] false it is not sent over Tailscale instead when the receiver only answers there (the queue's large batches).
   Future<String> startSession({
     required Device target,
     required List<CrossFile> files,
@@ -258,9 +259,18 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     String? sessionId,
     List<String>? fileIds,
     bool askPin = true,
+    bool remote = true,
   }) async {
     final id = sessionId ?? _uuid.v4();
-    await _startSession(sessionId: id, target: target, files: files, background: background, fileIds: fileIds, askPin: askPin);
+    await _startSession(
+      sessionId: id,
+      target: target,
+      files: files,
+      background: background,
+      fileIds: fileIds,
+      askPin: askPin,
+      remote: remote,
+    );
     return id;
   }
 
@@ -288,6 +298,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     required bool background,
     required List<String>? fileIds,
     required bool askPin,
+    required bool remote,
   }) async {
     // Pinned to the device the user picked, so the request is not sent at all
     // if someone else answers on that address.
@@ -459,23 +470,13 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     bool invalidPin;
     bool pinFirstAttempt = true;
     String? pin;
-    final prepareUploadCancelToken = rust_cancel.createCancellationToken();
-    _prepareUploadCancelTokens[sessionId] = prepareUploadCancelToken;
     try {
       do {
         invalidPin = false;
         try {
-          response = await client.prepareUpload(
-            protocol: target.getProtocolType(),
-            ip: target.ip!,
-            port: target.port,
-            payload: requestDto,
-            // The peer is already verified during the TLS handshake by the
-            // fingerprint the client is pinned to.
-            publicKey: null,
-            pin: pin,
-            cancelToken: prepareUploadCancelToken,
-          );
+          final answer = await _requestWhereItAnswers(sessionId, client: client, payload: requestDto, pin: pin, remote: remote);
+          if (answer == null) return; // canceled
+          (target, response) = answer;
         } on rust_http.RsHttpClientError_StatusCode catch (e) {
           switch (e.status) {
             case 401:
@@ -1250,6 +1251,75 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     }
   }
 
+  /// Shuttle: sends the first request of [sessionId], and returns the answer with the receiver as it was reached (null: the user
+  /// canceled). The list can have the receiver at an address where it can't be reached: it just left the Wi-Fi, or its firewall
+  /// lets in only one of its networks. A connection that nobody answers takes 10 s to fail, so when there is no answer for
+  /// [lookElsewhereAfter], or the request fails, the receiver is asked at every address it is known by. If it answers at another
+  /// address and not at this one, the request goes there instead, and the session with it. If it answers at this one, it has the
+  /// request and its user is deciding: it is not sent a second one.
+  /// With [remote] false it doesn't go over Tailscale instead (only the list follows).
+  Future<(Device, rust_http.PrepareUploadResult)?> _requestWhereItAnswers(
+    String sessionId, {
+    required rust_http.RsHttpClient client,
+    required rust_model.PrepareUploadRequestDto payload,
+    required String? pin,
+    required bool remote,
+  }) async {
+    for (var moved = false; ; moved = true) {
+      final target = state[sessionId]?.target;
+      if (target == null) return null;
+      final cancelToken = rust_cancel.createCancellationToken();
+      _prepareUploadCancelTokens[sessionId] = cancelToken;
+
+      Timer? timer;
+      Future<Device?>? lastLook;
+      // Only read when there is no answer: a send that is answered right away goes as it always did
+      bool hasOther() => !moved && rememberedIps(ref, target.fingerprint).any((ip) => ip != target.ip);
+      Future<Device?> look() => lastLook = askDeviceNow(ref, target, timeout: lookElsewhereAfter);
+      void lookLater() {
+        timer = Timer(lookElsewhereAfter, () async {
+          if (!hasOther()) return;
+          final found = await look();
+          if (timer == null) return; // the request is over
+          if (found == null) return lookLater();
+          if (found.ip != target.ip) cancelToken.cancel(); // continues below, with what this look found
+        });
+      }
+
+      lookLater();
+      try {
+        final result = await client.prepareUpload(
+          protocol: target.getProtocolType(),
+          ip: target.ip!,
+          port: target.port,
+          payload: payload,
+          // The peer is already verified during the TLS handshake by the
+          // fingerprint the client is pinned to.
+          publicKey: null,
+          pin: pin,
+          cancelToken: cancelToken,
+        );
+        return (target, result);
+      } on rust_http.RsHttpClientError_StatusCode {
+        rethrow; // it answered
+      } catch (_) {
+        timer?.cancel();
+        timer = null;
+        if (state[sessionId] == null) return null;
+        if (!hasOther()) rethrow;
+        final found = await (lastLook ?? look());
+        if (state[sessionId] == null) return null;
+        if (found == null || found.ip == target.ip) rethrow;
+        movedTo(ref, found, from: target.ip!);
+        if (!remote && isRemoteDevice(found)) rethrow;
+        _followReceiver(sessionId, found);
+      } finally {
+        timer?.cancel();
+        timer = null;
+      }
+    }
+  }
+
   /// Shuttle: the receiver of [sessionId] was confirmed again at [confirmed]'s address: continue there. It may have moved since
   /// the connection was lost (left the Wi-Fi for mobile data and Tailscale, got a new LAN address), and retrying the old address
   /// would only fail until "Continue sending" is offered. Same device only, and never from an encrypted to an unencrypted
@@ -1259,7 +1329,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     final ip = confirmed.ip;
     if (target == null || ip == null || confirmed.fingerprint != target.fingerprint || confirmed.https != target.https) return;
     if (ip == target.ip && confirmed.port == target.port) return;
-    _logger.info('Continuing $sessionId: the receiver is now at $ip');
+    _logger.info('$sessionId goes on at $ip instead of ${target.ip}: the receiver is there now');
     state = state.updateSession(
       sessionId: sessionId,
       state: (s) => s?.copyWith(

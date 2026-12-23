@@ -30,8 +30,8 @@ import 'package:uuid/uuid.dart';
 //   records it). Nothing goes out while the user is sending something else to that device.
 // - Not reachable: wait 30 s, 1, 2, 5, then 10 min between attempts; coming back online starts over right away.
 // - Busy (receiving from another device): try again every 15 s, and right away when that device gets in touch, which it does as
-//   soon as it is free (receive_controller.dart, _announceFree). Any request from a device we are waiting for counts: it is
-//   reachable again.
+//   soon as it is free (receive_controller.dart, _announceFree). Any request from a device we are waiting for counts, once it
+//   answers us as well (shareme_presence.dart, heardFrom): it is reachable again.
 // - On the phone it only runs while Shuttle's process is alive: nothing wakes it up in the background (no extra battery use).
 
 final _logger = Logger('SendQueueRunner');
@@ -42,8 +42,15 @@ const queueTick = Duration(seconds: 30);
 
 /// How the runner sends (replaced in tests)
 abstract class QueueSender {
-  /// Sends [files] to [target] as a background send and returns how it ended (null if unknown)
-  Future<QueueSendResult?> send({required String sessionId, required Device target, required List<CrossFile> files, required List<String> fileIds});
+  /// Sends [files] to [target] as a background send and returns how it ended (null if unknown). When [target] doesn't answer
+  /// there but at another address, it goes there; over Tailscale only if [remote].
+  Future<QueueSendResult?> send({
+    required String sessionId,
+    required Device target,
+    required List<CrossFile> files,
+    required List<String> fileIds,
+    required bool remote,
+  });
 
   /// Closes the session if it is still open in the background (a send page the user opened closes its own session)
   void close(String sessionId, {required bool recordHistory});
@@ -63,10 +70,19 @@ class _SendProviderSender implements QueueSender {
     required Device target,
     required List<CrossFile> files,
     required List<String> fileIds,
+    required bool remote,
   }) async {
     final sender = ref.notifier(sendProvider);
     sender.trackResult(sessionId);
-    await sender.startSession(target: target, files: files, background: true, sessionId: sessionId, fileIds: fileIds, askPin: false);
+    await sender.startSession(
+      target: target,
+      files: files,
+      background: true,
+      sessionId: sessionId,
+      fileIds: fileIds,
+      askPin: false,
+      remote: remote,
+    );
     return sender.takeResult(sessionId);
   }
 
@@ -346,6 +362,7 @@ class SendQueueRunner {
         target: device,
         files: [for (final (_, file) in resolved.available) file],
         fileIds: [for (final (queued, _) in resolved.available) queued.id],
+        remote: mayGoRemote(entry, allowRemote: _allowRemote.contains(fingerprint)),
       );
       final outcome = classifyQueueResult(result, insecureMessage: t.shareme.send.insecure, needsPinMessage: needsPinMessage);
       _logger.info('Queued send to ${entry.targetAlias}: ${result?.state.status} → ${outcome.step}');

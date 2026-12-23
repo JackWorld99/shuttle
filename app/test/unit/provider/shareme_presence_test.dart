@@ -177,6 +177,16 @@ void main() {
       expect(found!.ip, '100.88.1.2');
     });
 
+    test('the LAN address misses once while Tailscale answers, then answers again: stay on the LAN (a brief drop)', () async {
+      final asked = <String>[];
+      final found = await probeAllAddresses(listed, (t, a) async {
+        asked.add(a.ip);
+        return asked.length > 1 ? _device(t.fingerprint, a.ip) : null;
+      });
+      expect(found!.ip, '192.168.9.20');
+      expect(asked, ['192.168.9.20', '100.88.1.2', '192.168.9.20']);
+    });
+
     test('the LAN address in use answers: Tailscale is not asked (no need to wake up that path)', () async {
       final asked = <String>[];
       final found = await probeAllAddresses(listed, (t, a) async {

@@ -77,9 +77,12 @@ bool queueExpired(QueuedSend entry, DateTime now) => now.toUtc().difference(entr
 /// Found only via Tailscale (or across networks): as on the home page, the slow path
 bool isRemoteDevice(Device device) => device.signalingId != null || isTailscaleIp(device.ip);
 
-/// A large batch waits for the same Wi-Fi while [device] is only reachable remotely, unless the user tapped "Send now" ([allowRemote])
+/// Whether [entry] may go out remotely: a large batch only after the user tapped "Send now" ([allowRemote])
+bool mayGoRemote(QueuedSend entry, {required bool allowRemote}) => allowRemote || entry.totalSize <= queueRemoteAutoLimit;
+
+/// A large batch waits for the same Wi-Fi while [device] is only reachable remotely, see [mayGoRemote]
 bool holdUntilLan(QueuedSend entry, Device device, {required bool allowRemote}) =>
-    !allowRemote && isRemoteDevice(device) && entry.totalSize > queueRemoteAutoLimit;
+    isRemoteDevice(device) && !mayGoRemote(entry, allowRemote: allowRemote);
 
 /// The batches for [fingerprint], oldest first
 List<QueuedSend> queuedFor(Iterable<QueuedSend> queue, String fingerprint) =>

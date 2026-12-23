@@ -108,7 +108,17 @@ class RemoveUnreachableDeviceAction extends ReduxAction<NearbyDevicesService, Ne
 
 /// Shuttle: when each address (fingerprint@IP) was last confirmed; kept in memory only.
 /// Used to tell whether a device's LAN address is still "fresh", see [RegisterDeviceAction].
+///
+/// One of "my devices" is confirmed at an address when it *answers* this device there. That it sends requests from an address
+/// says nothing about the way back: its firewall can let them out and still block ours (heardFrom in shareme_presence.dart).
 final _confirmedAt = <String, DateTime>{};
+
+/// Shuttle: whether the device was confirmed at [ip] and has not been silent there since ([addressSilent])
+bool addressConfirmed(String fingerprint, String ip) => _confirmedAt.containsKey('$fingerprint@$ip');
+
+/// Shuttle: the device did not answer at [ip]. The address is no longer confirmed, so any other address where the device answers
+/// replaces it in the list, see [pickDeviceAddress]. Also when the device asked this one from there in the meantime.
+void addressSilent(String fingerprint, String ip) => _confirmedAt.remove('$fingerprint@$ip');
 
 /// Shuttle: when each device (by fingerprint) was last confirmed, on any address. [RemoveUnreachableDeviceAction] uses it to
 /// tell whether the device was confirmed elsewhere after a failed check (e.g. it just re-announced).

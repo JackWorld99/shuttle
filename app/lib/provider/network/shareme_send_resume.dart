@@ -38,6 +38,11 @@ Duration stuckAskAfter = const Duration(seconds: 6);
 Duration continueAskEvery = const Duration(seconds: 2);
 Duration continueAskTimeout = const Duration(seconds: 2);
 
+/// The first request of a send: unanswered for this long, the receiver is asked at every address it is known by, and again every
+/// so often until it answers somewhere (its user may just be deciding, or it can't be reached at this address); a variable so
+/// tests can shorten it
+Duration lookElsewhereAfter = const Duration(seconds: 2);
+
 /// Whether this device no longer has the address it most likely reached [receiverIp] from when the upload started: for a LAN
 /// address, the local addresses in the same /24 subnet ([before]) are all gone ([now]); for a Tailscale address, this device
 /// had a Tailscale address and has none now. Otherwise unknown (false): e.g. a larger company subnet, or loopback.

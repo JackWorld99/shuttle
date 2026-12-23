@@ -64,6 +64,10 @@ import 'package:refena_flutter/refena_flutter.dart';
 //   (shareme_reconnect_wake.dart).
 // - While the LAN address is in use, ask only it first and skip Tailscale if it answers; while on Tailscale, ask all addresses
 //   at once, so the LAN path is picked up again after returning to the same Wi-Fi.
+// - A device is listed where it answers, not where its requests come from ([heardFrom]). Seen 2026-12-23: a PC's firewall let in
+//   the Tailscale network but not the LAN. It asked us from its LAN address every 20 s, and each time the list went back to that
+//   address: every send to it timed out and what waited for it in the send queue never went out, while it answered over
+//   Tailscale all along.
 // - The phone only asks while Shuttle is in the foreground (saves battery) and asks everyone once on returning to it; the PC
 //   asks all the time (see home_page.dart).
 // - An offline device that has something waiting in the send queue is asked every minute instead of every 5 (the queue goes out
@@ -225,7 +229,8 @@ typedef PresenceProbe = Future<Device?> Function(PresenceTarget target, Presence
 
 /// Asks a device's addresses and uses the one that answered.
 /// - On a LAN address: ask only that one first and stop if it answers (don't wake up the Tailscale path); otherwise ask the
-///   other addresses together.
+///   other addresses together. When only Tailscale answers, ask the LAN address once more before leaving it for the slower path:
+///   a brief drop (phone Wi-Fi power saving) doesn't count.
 /// - On Tailscale, or offline: ask all addresses at once; if both LAN and Tailscale answer, use LAN (faster) — so the device
 ///   switches back to LAN once it is on the same Wi-Fi again.
 Future<Device?> probeAllAddresses(PresenceTarget target, PresenceProbe probe) async {
@@ -249,7 +254,9 @@ Future<Device?> probeAllAddresses(PresenceTarget target, PresenceProbe probe) as
   if (lanFirst) {
     final first = await ask(target.addresses.first);
     if (first != null) return first;
-    return pick(await Future.wait([for (final a in target.addresses.skip(1)) ask(a)]));
+    final other = pick(await Future.wait([for (final a in target.addresses.skip(1)) ask(a)]));
+    if (other == null || !isTailscaleIp(other.ip)) return other;
+    return await ask(target.addresses.first) ?? other;
   }
   return pick(await Future.wait([for (final a in target.addresses) ask(a)]));
 }
@@ -319,6 +326,13 @@ Future<Device?> searchMoved(
   return null;
 }
 
+/// The addresses remembered for one of "my devices" (LAN, Tailscale); none for other devices
+Set<String> rememberedIps(Ref ref, String fingerprint) {
+  final favorite = ref.read(favoritesProvider).firstWhereOrNull((f) => f.fingerprint == fingerprint);
+  final record = ref.read(pairedDevicesProvider).firstWhereOrNull((r) => r.fingerprint == fingerprint);
+  return {?favorite?.ip, ...?record?.addresses};
+}
+
 /// Shuttle: asks [device] over a new connection whether it is there, at its current and its remembered addresses (pinned to its
 /// certificate with encryption, so nobody else at an address counts). Returns it as it answered: at its current address if it
 /// answers there, else on the LAN, else over Tailscale; null if it doesn't answer within [timeout]. Used while a transfer with it
@@ -330,9 +344,7 @@ Future<Device?> askDeviceNow(Ref ref, Device device, {Duration timeout = const D
   final http = ref.read(httpProvider);
   final client = device.https ? http.pinnedTo(device.fingerprint, timeoutMs: timeout.inMilliseconds) : http.discovery;
   final payload = ref.read(deviceFullInfoProvider).toRegisterDto();
-  final favorite = ref.read(favoritesProvider).firstWhereOrNull((f) => f.fingerprint == device.fingerprint);
-  final record = ref.read(pairedDevicesProvider).firstWhereOrNull((r) => r.fingerprint == device.fingerprint);
-  final ips = {ip, ?favorite?.ip, ...?record?.addresses};
+  final ips = {ip, ...rememberedIps(ref, device.fingerprint)};
   Future<Device?> ask(String at) async {
     try {
       final response = await client
@@ -354,6 +366,89 @@ Future<Device?> askDeviceNow(Ref ref, Device device, {Duration timeout = const D
 /// [searchMoved]
 final _pinnedClients = Expando<Map<String, RsHttpClient>>();
 final _searchClients = Expando<Map<String, RsHttpClient>>();
+
+/// Asks a device at one address with one register request
+PresenceProbe _registerProbe(Ref ref) {
+  final http = ref.read(httpProvider);
+  final pinned = _pinnedClients[http] ??= {};
+  final payload = ref.read(deviceFullInfoProvider).toRegisterDto();
+  return (t, a) async {
+    // With encryption, pin the certificate: another device that takes over the address can't fake "it's still there"
+    final client = t.https ? pinned[t.fingerprint] ??= http.pinnedTo(t.fingerprint, timeoutMs: presenceTimeout.inMilliseconds) : http.discovery;
+    final response = await client
+        .register(protocol: t.https ? ProtocolType.https : ProtocolType.http, ip: a.ip, port: a.port, payload: payload)
+        .timeout(presenceTimeout + const Duration(seconds: 1));
+    final device = response.body.toDevice(a.ip, a.port, t.https);
+    return device.fingerprint == t.fingerprint ? device : null;
+  };
+}
+
+/// Hands a confirmed device to the discovery store, which merges it with what it knows about it; from there it enters the list
+/// ([StartDiscoveryListener])
+void _listDevice(Ref ref, Device device) => ref.redux(parentIsolateProvider).dispatch(IsolateDiscoveryAddDeviceAction(device: device));
+
+/// Shuttle: [device] sent this device a request from its address, so it is there. One of "my devices" is asked back at that
+/// address before it is listed there ([AskBackAction]), unless it has answered there already. LocalSend 1.19 tells the two
+/// directions apart and "dials back" as well (localsend/localsend#3722). Other devices are listed as before: unknown devices are
+/// never asked, see the header.
+void heardFrom(Ref ref, Device device) {
+  final mine = ref.read(favoritesProvider).any((f) => f.fingerprint == device.fingerprint);
+  if (!mine || addressConfirmed(device.fingerprint, device.ip!)) return _listDevice(ref, device);
+  unawaited(ref.global.dispatchAsync(AskBackAction(device)));
+}
+
+/// Asks one of "my devices" back at the address it sent a request from. It is listed there if it answers; if not, and it isn't
+/// listed at another address yet, where it does answer.
+class AskBackAction extends AsyncGlobalAction {
+  final Device device;
+
+  AskBackAction(this.device);
+
+  /// The addresses (fingerprint@IP) being asked now: a device often sends several requests in a row
+  static final _asking = <String>{};
+
+  /// The addresses already noted in the log as silent: such a device keeps asking us, every 20 seconds
+  static final _noted = <String>{};
+
+  @override
+  Future<void> reduce() async {
+    final fingerprint = device.fingerprint;
+    final address = '$fingerprint@${device.ip}';
+    final target = presenceTargets(
+      nearby: [device],
+      favorites: ref.read(favoritesProvider),
+      paired: ref.read(pairedDevicesProvider),
+      https: device.https,
+    ).firstWhereOrNull((t) => t.fingerprint == fingerprint);
+    if (target == null || !_asking.add(address)) return;
+    try {
+      final probe = _registerProbe(ref);
+      Future<Device?> ask(Iterable<PresenceAddress> addresses) => probeAllAddresses(
+        PresenceTarget(fingerprint: fingerprint, https: target.https, addresses: addresses.toList(), listed: null),
+        probe,
+      );
+      final here = await ask(target.addresses.take(1));
+      if (here != null) return _listDevice(ref, here);
+      addressSilent(fingerprint, device.ip!);
+      if (_noted.add(address)) {
+        _logger.info('${device.alias} asks from ${device.ip} but does not answer there (blocked by its firewall?)');
+      }
+      // Listed where it answers: the regular rounds go on asking its other addresses
+      if (ref.read(nearbyDevicesProvider).devices.containsKey(fingerprint)) return;
+      final elsewhere = await ask(target.addresses.skip(1));
+      if (elsewhere != null) _listDevice(ref, elsewhere);
+    } finally {
+      _asking.remove(address);
+    }
+  }
+}
+
+/// Shuttle: a send got no answer from the device at [from], but it answers at [device]'s address: the list follows right away, so
+/// the next send goes there at once
+void movedTo(Ref ref, Device device, {required String from}) {
+  addressSilent(device.fingerprint, from);
+  _listDevice(ref, device);
+}
 
 /// Runs one presence round; only one round runs at a time. [presenceDue] decides per device whether it is asked this round;
 /// [force] asks every device (the phone returned to the foreground).
@@ -411,26 +506,27 @@ class CheckPresenceAction extends AsyncGlobalAction {
     }
     final targets = [for (final ask in asks) ask.target];
 
-    final http = ref.read(httpProvider);
-    final pinned = _pinnedClients[http] ??= {};
-    final payload = ref.read(deviceFullInfoProvider).toRegisterDto();
-    Future<Device?> probe(PresenceTarget t, PresenceAddress a) async {
-      // With encryption, pin the certificate: another device that takes over the address can't fake "it's still there"
-      final client = t.https ? pinned[t.fingerprint] ??= http.pinnedTo(t.fingerprint, timeoutMs: presenceTimeout.inMilliseconds) : http.discovery;
-      final response = await client
-          .register(protocol: t.https ? ProtocolType.https : ProtocolType.http, ip: a.ip, port: a.port, payload: payload)
-          .timeout(presenceTimeout + const Duration(seconds: 1));
-      final device = response.body.toDevice(a.ip, a.port, t.https);
-      return device.fingerprint == t.fingerprint ? device : null;
-    }
+    final probe = _registerProbe(ref);
+    await Future.wait([for (final t in targets) _checkOne(t, probe, since)]);
+  }
 
-    await Future.wait([
-      for (final t in targets)
-        checkPresence(t, probe).then((found) {
-          _apply(t, found, since);
-          if (found == null && t.listed == null) _maybeSearch(t, since);
-        }),
-    ]);
+  Future<void> _checkOne(PresenceTarget t, PresenceProbe probe, DateTime since) async {
+    final asked = <String>{};
+    final answered = <String>{};
+    final found = await checkPresence(t, (t, a) async {
+      asked.add(a.ip);
+      final device = await probe(t, a);
+      if (device != null) answered.add(a.ip);
+      return device;
+    });
+    // Not during a transfer, as for "offline": a slow moment in a large one shouldn't count
+    if (!t.busy) {
+      for (final ip in asked.difference(answered)) {
+        addressSilent(t.fingerprint, ip);
+      }
+    }
+    _apply(t, found, since);
+    if (found == null && t.listed == null) _maybeSearch(t, since);
   }
 
   /// [t] is offline and answered at none of its known addresses: look for it in its subnets ([searchMoved]) once after the app
@@ -481,8 +577,8 @@ class CheckPresenceAction extends AsyncGlobalAction {
       markDeviceSeen(found.fingerprint, ip);
       return;
     }
-    // Back online, or at a new address: hand it to discovery to merge (as when it registers itself), from where it enters the list
+    // Back online, or at a new address
     _logger.info('${found.alias} answered at $ip: online');
-    ref.redux(parentIsolateProvider).dispatch(IsolateDiscoveryAddDeviceAction(device: found));
+    _listDevice(ref, found);
   }
 }

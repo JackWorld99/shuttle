@@ -127,9 +127,8 @@ class ReceiveController {
       return;
     }
 
-    // Feed the device into the discovery store; it comes back (and is
-    // registered) via the [StartDiscoveryListener] stream.
-    server.ref.redux(parentIsolateProvider).dispatch(IsolateDiscoveryAddDeviceAction(device: event.info.toDevice(event.ip, withChannel: true)));
+    // Shuttle: "my devices" are listed where they answer, which is not always where they ask from
+    heardFrom(server.ref, event.info.toDevice(event.ip, withChannel: true));
     server.ref.notifier(discoveryLoggerProvider).addLog('[DISCOVER/TCP] Received "/register" HTTP request: ${event.info.alias} (${event.ip})');
   }
 

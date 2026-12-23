@@ -68,9 +68,10 @@ class _Attempt {
   final Device target;
   final List<CrossFile> files;
   final List<String> fileIds;
+  final bool remote;
   final done = Completer<QueueSendResult?>();
 
-  _Attempt(this.sessionId, this.target, this.files, this.fileIds);
+  _Attempt(this.sessionId, this.target, this.files, this.fileIds, {required this.remote});
 
   /// Ends it with [status]; [statuses] per file ID (default: all finished on success, all queued otherwise)
   void end(SessionStatus status, {Map<String, FileStatus>? statuses, String? error}) {
@@ -120,8 +121,14 @@ class _Sender implements QueueSender {
   final canceled = <String>[];
 
   @override
-  Future<QueueSendResult?> send({required String sessionId, required Device target, required List<CrossFile> files, required List<String> fileIds}) {
-    final attempt = _Attempt(sessionId, target, files, fileIds);
+  Future<QueueSendResult?> send({
+    required String sessionId,
+    required Device target,
+    required List<CrossFile> files,
+    required List<String> fileIds,
+    required bool remote,
+  }) {
+    final attempt = _Attempt(sessionId, target, files, fileIds, remote: remote);
     attempts.add(attempt);
     return attempt.done.future;
   }
@@ -386,6 +393,20 @@ void main() {
     await settle(() => sender.attempts.isNotEmpty);
     expect(presenceAsks, 1);
     expect(sender.attempts, hasLength(1));
+    expect(sender.attempts.single.remote, isTrue);
+  });
+
+  test('listed on the LAN: a large batch must not end up on Tailscale when the LAN fails, a small one may', () async {
+    add('big', [queued('v', size: 60 * _mb)]);
+    add('small', [queued('1')]);
+    online = {_phone: _device('192.168.0.8')};
+    runner.pump();
+    await settle(() => sender.attempts.isNotEmpty);
+    expect(sender.attempts.single.remote, isFalse);
+
+    sender.attempts.single.end(SessionStatus.finished);
+    await settle(() => sender.attempts.length == 2);
+    expect(sender.attempts.last.remote, isTrue);
   });
 
   test('nothing goes out while something else is being sent to the device', () async {
