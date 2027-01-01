@@ -1,10 +1,13 @@
 // Shuttle auto-update: manifest signature check, download verification, Windows installer arguments.
 // The envelope_*.json files in fixtures/shareme_update were signed with support/scripts/shuttle_update_manifest.py (the same
 // script the release build uses) and a one-off test key whose private half has been deleted; the app does not trust this key.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:localsend_app/util/shareme_update/installed_version.dart';
+import 'package:localsend_app/util/shareme_update/quiet_installs.dart';
 import 'package:localsend_app/util/shareme_update/update_config.dart';
 import 'package:localsend_app/util/shareme_update/update_download.dart';
 import 'package:localsend_app/util/shareme_update/update_installer.dart';
@@ -286,20 +289,21 @@ void main() {
   group('installer', () {
     test('Windows installer arguments', () {
       expect(
-        windowsInstallerArgs(appDir: r'C:\Program Files\Shuttle\', portable: false, startHidden: true, logPath: r'C:\x\install.log'),
+        windowsInstallerArgs(appDir: r'C:\Program Files\Shuttle\', portable: false, quiet: true, logPath: r'C:\x\install.log'),
         [
           '/VERYSILENT',
           '/SUPPRESSMSGBOXES',
           '/NORESTART',
           '/SHUTTLEUPDATE=1',
+          '/STAGE=1',
           '/HIDDEN=1',
           r'/DIR=C:\Program Files\Shuttle',
           r'/LOG=C:\x\install.log',
         ],
       );
       expect(
-        windowsInstallerArgs(appDir: r'D:\Portable\Shuttle', portable: true, startHidden: false, logPath: 'l'),
-        ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SHUTTLEUPDATE=1', '/PORTABLE=1', r'/DIR=D:\Portable\Shuttle', '/LOG=l'],
+        windowsInstallerArgs(appDir: r'D:\Portable\Shuttle', portable: true, quiet: false, logPath: 'l'),
+        ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SHUTTLEUPDATE=1', '/STAGE=1', '/PORTABLE=1', r'/DIR=D:\Portable\Shuttle', '/LOG=l'],
       );
     });
 
@@ -323,6 +327,159 @@ void main() {
     test('download file names carry the build number', () {
       expect(updateFileName(2275, '${updateDownloadPrefix}v2026.11.20-2275/Shuttle-Setup-2026.11.20.exe'), 'Shuttle-2275.exe');
       expect(updateFileName(2275, '${updateDownloadPrefix}v2026.11.20-2275/Shuttle-2026.11.20.apk'), 'Shuttle-2275.apk');
+    });
+  });
+
+  // The Windows installer prepares everything first. Shuttle only quits when it is ready, and if it is a good moment.
+  group('superviseStagedInstall', () {
+    late Directory staging;
+    late Completer<int> installer;
+    late List<String> asked;
+
+    setUp(() async {
+      staging = await Directory.systemTemp.createTemp('shuttle_staging');
+      installer = Completer<int>();
+      asked = [];
+    });
+    tearDown(() => staging.delete(recursive: true));
+
+    File file(String name) => File('${staging.path}${Platform.pathSeparator}$name');
+    List<String> files() => staging.listSync().map((e) => e.uri.pathSegments.last).toList();
+
+    Future<UpdateInstallResult> supervise(UpdateQuit answer, {void Function()? whenAsked, void Function()? onPoll, Duration? limit}) =>
+        superviseStagedInstall(
+          staging: staging,
+          installerExit: installer.future,
+          whenReady: () async {
+            asked.add('ready');
+            whenAsked?.call();
+            return answer;
+          },
+          onPoll: onPoll,
+          interval: const Duration(milliseconds: 5),
+          limit: limit ?? const Duration(seconds: 20),
+        );
+
+    test('asks once the new version lies ready, then tells the installer to go on', () async {
+      var polls = 0;
+      final result = supervise(UpdateQuit.thenShow, onPoll: () => polls++);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(asked, isEmpty, reason: 'still unpacking');
+      expect(polls, greaterThan(1));
+      file('ready').writeAsStringSync('');
+      expect(await result, UpdateInstallResult.quitNow);
+      expect(asked, hasLength(1));
+      expect(files(), ['go']);
+    });
+
+    test('from the tray: the new version is to open there too', () async {
+      file('ready').writeAsStringSync('');
+      expect(await supervise(UpdateQuit.thenHide), UpdateInstallResult.quitNow);
+      expect(files(), ['go-hidden']);
+    });
+
+    test('not a good moment: the installer is called off', () async {
+      file('ready').writeAsStringSync('');
+      expect(await supervise(UpdateQuit.notNow), UpdateInstallResult.postponed);
+      expect(files(), isEmpty);
+    });
+
+    test('the installer gives up before anything is ready: Shuttle stays open', () async {
+      final result = supervise(UpdateQuit.thenShow);
+      installer.complete(1);
+      expect(await result, UpdateInstallResult.failed);
+      expect(asked, isEmpty);
+    });
+
+    test('an installer that hangs is not waited for forever', () async {
+      expect(await supervise(UpdateQuit.thenShow, limit: const Duration(milliseconds: 40)), UpdateInstallResult.failed);
+    });
+
+    test('the installer stopped waiting in the meantime: Shuttle must not quit, nobody would open it again', () async {
+      file('ready').writeAsStringSync('');
+      final result = supervise(UpdateQuit.thenShow, whenAsked: () => file('ready').deleteSync());
+      expect(await result, UpdateInstallResult.failed);
+      expect(files(), isEmpty);
+    });
+  });
+
+  test('the bar goes on from the first second to the last', () {
+    double at(int seconds, int mb) => stagedInstallProgress(
+      elapsed: Duration(seconds: seconds),
+      unpackedBytes: mb,
+      programBytes: 60,
+    );
+    final values = [at(0, 0), at(2, 0), at(5, 0), at(8, 0), at(9, 20), at(10, 40), at(11, 60)];
+    expect(values.first, 0);
+    expect(values.last, 1);
+    for (var i = 1; i < values.length; i++) {
+      expect(values[i], greaterThan(values[i - 1]), reason: '$values');
+    }
+    expect(at(11, 75), 1, reason: 'the new version may be bigger');
+    expect(stagedInstallProgress(elapsed: const Duration(seconds: 5), unpackedBytes: 5, programBytes: 0), lessThan(0.4));
+  });
+
+  // 2027-01-01: an update had been cut off. Shuttle.exe was the new one and the app itself the old one, and it went on saying "up to date".
+  group('InstalledVersion', () {
+    InstalledVersion of(int program, int code) =>
+        InstalledVersion.of(programVersion: 'v$program', programBuild: program, codeVersion: 'v$code', codeBuild: code);
+
+    test('all of one build', () {
+      final v = of(2335, 2335);
+      expect((v.version, v.build, v.complete), ('v2335', 2335, true));
+    });
+
+    test('two builds: the older one counts, so the update runs again', () {
+      final newProgram = of(2335, 2333);
+      expect((newProgram.version, newProgram.build, newProgram.complete), ('v2333', 2333, false));
+      final newCode = of(2333, 2335);
+      expect((newCode.version, newCode.build, newCode.complete), ('v2333', 2333, false));
+    });
+
+    test('code that was built without a number', () {
+      final v = of(2335, 0);
+      expect((v.version, v.build, v.complete), ('v2335', 2335, true));
+    });
+  });
+
+  group('QuietInstalls', () {
+    late Directory folder;
+    setUp(() async => folder = await Directory.systemTemp.createTemp('shuttle_quiet'));
+    tearDown(() => folder.delete(recursive: true));
+
+    final noon = DateTime(2027, 1, 2, 12);
+    bool may(int build, DateTime now) => QuietInstalls.mayInstall(QuietInstalls.read(folder), build: build, now: now);
+
+    test('twice in a row, then once a day', () {
+      expect(may(2336, noon), isTrue);
+      QuietInstalls.add(folder, build: 2336, now: noon);
+      expect(may(2336, noon.add(const Duration(minutes: 5))), isTrue);
+      QuietInstalls.add(folder, build: 2336, now: noon.add(const Duration(minutes: 5)));
+      expect(may(2336, noon.add(const Duration(minutes: 10))), isFalse);
+      expect(may(2336, noon.add(const Duration(hours: 23))), isFalse);
+      expect(may(2336, noon.add(const Duration(hours: 25))), isTrue);
+      QuietInstalls.add(folder, build: 2336, now: noon.add(const Duration(hours: 25)));
+      expect(may(2336, noon.add(const Duration(hours: 26))), isFalse);
+    });
+
+    test('a newer build starts afresh', () {
+      QuietInstalls.add(folder, build: 2336, now: noon);
+      QuietInstalls.add(folder, build: 2336, now: noon);
+      expect(may(2336, noon), isFalse);
+      expect(may(2337, noon), isTrue);
+      QuietInstalls.add(folder, build: 2337, now: noon);
+      expect(QuietInstalls.read(folder)!.count, 1);
+    });
+
+    test('a damaged file does not stop updates', () {
+      File('${folder.path}${Platform.pathSeparator}${QuietInstalls.fileName}').writeAsStringSync('{"build":');
+      expect(may(2336, noon), isTrue);
+    });
+
+    test('a clock that was set back does not stop updates for long', () {
+      QuietInstalls.add(folder, build: 2336, now: noon);
+      QuietInstalls.add(folder, build: 2336, now: noon);
+      expect(may(2336, noon.subtract(const Duration(days: 30))), isTrue);
     });
   });
 

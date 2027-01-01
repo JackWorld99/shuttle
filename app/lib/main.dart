@@ -18,6 +18,7 @@ import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/ui/dynamic_colors.dart';
 import 'package:localsend_app/widget/shareme/notice.dart';
+import 'package:localsend_app/widget/shareme/update_cover.dart';
 import 'package:localsend_app/widget/watcher/life_cycle_watcher.dart';
 import 'package:localsend_app/widget/watcher/shortcut_watcher.dart';
 import 'package:localsend_app/widget/watcher/tray_watcher.dart';
@@ -133,7 +134,10 @@ class LocalSendApp extends StatelessWidget {
                 final media = MediaQuery.of(context);
                 return MediaQuery(
                   data: media.copyWith(disableAnimations: media.disableAnimations || !animations),
-                  child: WindowBrightnessWatcher(child: NoticeSpot(child: child!)),
+                  // Shuttle: "Updating Shuttle" goes over everything, dialogs as well
+                  child: WindowBrightnessWatcher(
+                    child: NoticeSpot(child: UpdateCover(child: child!)),
+                  ),
                 );
               },
               navigatorKey: context.read(navigationProvider).key,

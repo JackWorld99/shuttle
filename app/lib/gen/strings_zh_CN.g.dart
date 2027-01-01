@@ -2095,6 +2095,10 @@ class Translations$shareme$update$zh_CN extends Translations$shareme$update$en {
   @override
   String get openFailed => '没能打开安装程序';
   @override
+  String get failed => '更新没成功，稍后再试';
+  @override
+  String get updatingShuttle => '正在更新 Shuttle';
+  @override
   String get downloadFailed => '下载失败，稍后再试';
   @override
   String versionBuild({required Object version, required Object build}) => '${version} (${build})';

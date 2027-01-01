@@ -1,4 +1,4 @@
-import 'package:package_info_plus/package_info_plus.dart';
+import 'package:localsend_app/util/shareme_update/installed_version.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
 class VersionData {
@@ -13,9 +13,9 @@ class VersionData {
 }
 
 final versionProvider = FutureProvider((ref) async {
-  final info = await PackageInfo.fromPlatform();
+  final installed = await readInstalledVersion(); // Shuttle: upstream takes PackageInfo's
   return VersionData(
-    version: info.version,
-    buildNumber: info.buildNumber,
+    version: installed.version,
+    buildNumber: '${installed.build}',
   );
 }, debugLabel: 'VersionProvider');

@@ -614,6 +614,8 @@
       "auto": "Update automatically",
       "busy": "A transfer is running. Update when it's done",
       "openFailed": "Couldn't open the installer",
+      "failed": "The update didn't work. Try again later",
+      "updatingShuttle": "Updating Shuttle",
       "downloadFailed": "Download failed. Try again later",
       "versionBuild": "{version} ({build})"
     },

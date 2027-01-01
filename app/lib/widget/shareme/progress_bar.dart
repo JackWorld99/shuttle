@@ -8,7 +8,10 @@ class SmProgressBar extends StatelessWidget {
   final double? value;
   final double height;
 
-  const SmProgressBar({required this.value, this.height = 8, super.key});
+  /// How long it takes from one value to the next; longer where the values come in big steps
+  final Duration pace;
+
+  const SmProgressBar({required this.value, this.height = 8, this.pace = ShareMeMotion.short, super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -27,7 +30,7 @@ class SmProgressBar extends StatelessWidget {
       value: '${(target * 100).round()}%',
       child: TweenAnimationBuilder<double>(
         tween: Tween(end: target),
-        duration: ShareMeMotion.short,
+        duration: pace,
         builder: (context, v, _) => CustomPaint(
           size: Size(double.infinity, height),
           painter: _BarPainter(v, track: c.tonalStrong, dark: Theme.of(context).brightness == Brightness.dark),

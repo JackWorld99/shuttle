@@ -2740,6 +2740,12 @@ class Translations$shareme$update$en {
   /// en: 'Couldn't open the installer'
   String get openFailed => 'Couldn\'t open the installer';
 
+  /// en: 'The update didn't work. Try again later'
+  String get failed => 'The update didn\'t work. Try again later';
+
+  /// en: 'Updating Shuttle'
+  String get updatingShuttle => 'Updating Shuttle';
+
   /// en: 'Download failed. Try again later'
   String get downloadFailed => 'Download failed. Try again later';
 

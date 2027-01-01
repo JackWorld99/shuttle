@@ -96,6 +96,13 @@ manifest's size and SHA-256 before it runs, and versions never go backwards. Rel
 `.github/workflows/shareme_release.yml`; the signing keys are secrets of the protected `release` environment (main branch only,
 every run approved by the maintainer) and are not in the code.
 
+On Windows the same installer that people download runs in update mode (`support/scripts/shuttle_windows-inno.iss`). It unpacks
+the new version into `_update` next to the one that is running, asks Shuttle to quit once everything lies ready, and then swaps
+the files by renaming them, which takes a moment; if one of them can't be replaced, all of them go back. Shuttle answers in
+`update_installer.dart` (not during a transfer) and is opened again afterwards. `Shuttle.exe` is swapped first and
+`data/app.so`, the app's own code, last. Both know which build they belong to, so a swap that was cut off is noticed at the next
+start and the update runs again (`installed_version.dart`).
+
 ## i18n
 
 [Slang](https://pub.dev/packages/slang): sources in `app/assets/i18n/`, generated code in `app/lib/gen/`. Shuttle's own strings

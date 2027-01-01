@@ -470,8 +470,13 @@ Future<void> startShuttleUpdate(BuildContext context, Ref ref) async {
     showNotice(context, u.busy);
     return;
   }
-  final ok = await update.update();
-  if (!ok && context.mounted) showNotice(context, ref.read(smUpdateProvider).phase == SmUpdatePhase.available ? u.downloadFailed : u.openFailed);
+  final problem = await update.update();
+  if (problem == null || !context.mounted) return;
+  showNotice(context, switch (problem) {
+    SmUpdateProblem.downloadFailed => u.downloadFailed,
+    SmUpdateProblem.busy => u.busy,
+    SmUpdateProblem.installFailed => checkPlatformIsDesktop() ? u.failed : u.openFailed,
+  });
 }
 
 /// The "New version … · Update" row at the top of Settings.

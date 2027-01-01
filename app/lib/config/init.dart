@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_displaymode/flutter_displaymode.dart';
 import 'package:localsend_app/config/refena.dart';
 import 'package:localsend_app/config/theme.dart';
+import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/tabs/transfer_tab.dart' show chooseTargetAndSend;
@@ -39,6 +40,7 @@ import 'package:localsend_app/util/native/tray_helper.dart';
 import 'package:localsend_app/util/notification_strings.dart';
 import 'package:localsend_app/util/shareme_diagnostics.dart';
 import 'package:localsend_app/util/shareme_resume.dart';
+import 'package:localsend_app/util/shareme_update/installed_version.dart';
 import 'package:localsend_app/util/ui/dynamic_colors.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/dialogs/local_network_dialog.dart';
@@ -54,7 +56,6 @@ import 'package:localsend_isolates/util/rust_init.dart';
 import 'package:localsend_isolates/util/show_instance.dart';
 import 'package:localsend_isolates/util/transfer_notification.dart';
 import 'package:logging/logging.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 import 'package:refena_flutter/addons.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
@@ -126,7 +127,9 @@ Future<RefenaContainer> preInit(List<String> args) async {
     }
 
     // Shuttle: diagnostics log (auto-update, startup / exit), Windows only; started after the single-instance check (shareme_diagnostics.dart)
-    unawaited(PackageInfo.fromPlatform().then((info) => startDiagnostics(version: '${info.version}+${info.buildNumber}')));
+    unawaited(
+      readInstalledVersion().then((v) => startDiagnostics(version: '${v.version}+${v.build}${v.complete ? '' : ' (files of two builds)'}')),
+    );
 
     // initialize tray AFTER i18n has been initialized
     try {
@@ -252,7 +255,14 @@ Future<void> postInit(BuildContext context, Ref ref, bool appStart) async {
     _logger.warning('Starting discovery listener failed', e);
   }
 
-  ref.notifier(smUpdateProvider).start(); // Shuttle: auto-update (first check 1 minute after launch)
+  // Shuttle: auto-update (first check 1 minute after launch)
+  ref
+      .notifier(smUpdateProvider)
+      .start(
+        onAskedUpdateFailed: () {
+          if (context.mounted) context.showSnackBar(t.shareme.update.failed);
+        },
+      );
 
   // Shuttle: the send queue starts sending what waits for "my devices" as soon as they are reachable (after the server and
   // discovery are up, so a device announcing itself is noticed)

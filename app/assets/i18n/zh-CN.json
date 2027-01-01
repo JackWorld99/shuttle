@@ -589,6 +589,8 @@
       "auto": "自动更新",
       "busy": "正在传文件，传完再更新",
       "openFailed": "没能打开安装程序",
+      "failed": "更新没成功，稍后再试",
+      "updatingShuttle": "正在更新 Shuttle",
       "downloadFailed": "下载失败，稍后再试",
       "versionBuild": "{version} ({build})"
     },
