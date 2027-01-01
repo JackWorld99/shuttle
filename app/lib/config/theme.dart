@@ -14,11 +14,11 @@ final _borderRadius = BorderRadius.circular(ShareMeSize.radiusButton);
 ThemeData getTheme(ColorMode colorMode, Color customColor, Brightness brightness, DynamicColors? dynamicColors) {
   // Shuttle: always use the Shuttle design theme, ignoring dynamic colors, custom colors and the Yaru theme.
   // Only light / dark remain.
-  return buildShareMeTheme(brightness, sansFamily: _systemSansFamily());
+  return buildShareMeTheme(brightness, sansFamily: systemSansFamily());
 }
 
 /// The system sans-serif font on desktop, chosen as LocalSend does; returns null on Android to use the system font (MiSans on MIUI).
-String? _systemSansFamily() {
+String? systemSansFamily() {
   // https://github.com/localsend/localsend/issues/52
   final String? fontFamily;
   if (checkPlatform([TargetPlatform.windows])) {

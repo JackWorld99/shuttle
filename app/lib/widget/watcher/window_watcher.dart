@@ -9,7 +9,7 @@ import 'package:localsend_app/util/coalesced_save.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/native/tray_helper.dart';
 import 'package:localsend_app/util/shareme_diagnostics.dart';
-import 'package:localsend_app/widget/shareme/receive_popup.dart';
+import 'package:localsend_app/widget/shareme/popup_window.dart';
 import 'package:logging/logging.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:window_manager/window_manager.dart';

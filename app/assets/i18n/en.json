@@ -18,6 +18,7 @@
       "scanToPair": "Scan to pair",
       "meVisible": "Nearby devices can find you",
       "meHidden": "Receiving is off. Nearby devices can't find you",
+      "turnOn": "Turn on",
       "justReceived": "Just received",
       "allHistory": "All history",
       "edgeFrom": "{from}→this device",
@@ -28,13 +29,8 @@
       "nearbyNote": "not paired, needs approval",
       "noNearby": "No devices found nearby yet. Make sure both devices are on the same Wi-Fi, then select Refresh next to Nearby.",
       "refresh": "Refresh",
-      "dropTitle": "Drop files here to send",
-      "dropHint": "or press Ctrl+V to send the clipboard",
-      "dropHintMac": "or press ⌘V to send the clipboard",
       "dropActive": "Release, then choose who to send to",
-      "pickFiles": "Files",
       "pickFolder": "Folder",
-      "sendTextOrLink": "Text",
       "recent": "Recent",
       "emptyTitle": "No devices in My devices yet",
       "emptyBody": "Pair once, then just send",
@@ -67,7 +63,6 @@
       "clear": "Clear",
       "sendMedia": "Photos & videos",
       "sendTo": "Send to",
-      "dropTitleTo": "Drop here to send to {name}",
       "sendToName": "Send to {name}",
       "dropActiveTo": "Release to send to {name}",
       "file": "Files",
@@ -180,7 +175,10 @@
       "sendNow": "Send now",
       "addMore": "Add more",
       "pick": "Pick something",
-      "added": "Queued. It goes to {name} as soon as it's back",
+      "added": "Queued",
+      "whenBack": "It goes out as soon as {name} is back",
+      "whenFree": "It goes out as soon as {name} is free",
+      "next": "It goes out right after the one before it",
       "undo": "Undo",
       "full": "50 batches already wait for {name}. Cancel some first",
       "tooLarge": "Queued copies would exceed 2 GB. Cancel some first",
@@ -305,10 +303,6 @@
       "failedTitle(plural)": {
         "one": "1 file was not received",
         "other": "{n} files were not received"
-      },
-      "quickSaved(plural)": {
-        "one": "Received 1 item from {name}",
-        "other": "Received {n} items from {name}"
       }
     },
     "history": {
@@ -430,7 +424,7 @@
       "connecting": "Connecting to the computer…",
       "cameraError": "Can't open the camera: {error}",
       "verified": "Verified",
-      "nearbyHostHint": "Another computer: under Nearby on its home screen, click Pair next to this computer.",
+      "nearbyHostHint": "On the other computer, click the name at the top left, then Pair next to this computer.",
       "nearbyButton": "Pair",
       "nearbyTitle": "Pair with {name}",
       "nearbyConnecting": "Connecting to {name}…",
@@ -495,6 +489,8 @@
       "localsendSettings": "Advanced settings",
       "localsendSettingsNote": "Port, encryption and more",
       "saveToHistoryShort": "Keep history",
+      "autoCopy": "Copy what arrives",
+      "autoCopyNote": "Photos, texts and files, ready to paste",
       "tailscaleRow": "Tailscale",
       "tailscaleConnected": "Connected",
       "tailscaleNotConnected": "Not connected",
@@ -629,6 +625,58 @@
       "receiveSeemsLost": "The connection seems lost. Waiting for the sender to continue…",
       "receiveKept": "Not finished ({percent}% received). Continues if it is sent again within 3 days",
       "receiveBefore": "{percent}% received last time, continues from there"
+    },
+    "photos": {
+      "all": "All",
+      "allPhotos": "All photos",
+      "albums": "Albums",
+      "sendPhotos(plural)": {
+        "one": "Send 1 photo",
+        "other": "Send {n} photos"
+      },
+      "sendItems(plural)": {
+        "one": "Send 1 item",
+        "other": "Send {n} items"
+      },
+      "whenBack": "Send when back",
+      "allow": "Allow access to photos",
+      "allowTitle": "Your newest photo goes here",
+      "allowBody": "Allow access, then sending takes one tap",
+      "none": "No photos yet",
+      "some": "Only the photos you picked are visible",
+      "change": "Change",
+      "preparing": "Preparing…",
+      "sendingLine": "Sending {percent}%",
+      "gone": "That photo is gone",
+      "long": "Long"
+    },
+    "arrive": {
+      "copied": "Copied",
+      "received": "Received",
+      "photosCopied(plural)": {
+        "one": "Photo copied",
+        "other": "{n} photos copied"
+      },
+      "itemsCopied(plural)": {
+        "one": "Copied",
+        "other": "{n} items copied"
+      },
+      "photosReceived(plural)": {
+        "one": "Photo received",
+        "other": "{n} photos received"
+      },
+      "itemsReceived(plural)": {
+        "one": "Received",
+        "other": "{n} items received"
+      },
+      "lost": "Connection lost, waiting for the sender",
+      "kept": "Not finished. It continues when sent again"
+    },
+    "wall": {
+      "toPhone": "Send to phone",
+      "toPc": "Send to PC",
+      "empty": "Photos, texts and files you receive go here",
+      "justNow": "Just now"
     }
   },
   "general": {

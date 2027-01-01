@@ -96,6 +96,9 @@ class Translations$shareme$en {
   late final Translations$shareme$settings$en settings = Translations$shareme$settings$en.internal(_root);
   late final Translations$shareme$update$en update = Translations$shareme$update$en.internal(_root);
   late final Translations$shareme$resume$en resume = Translations$shareme$resume$en.internal(_root);
+  late final Translations$shareme$photos$en photos = Translations$shareme$photos$en.internal(_root);
+  late final Translations$shareme$arrive$en arrive = Translations$shareme$arrive$en.internal(_root);
+  late final Translations$shareme$wall$en wall = Translations$shareme$wall$en.internal(_root);
 }
 
 // Path: general
@@ -1032,6 +1035,9 @@ class Translations$shareme$home$en {
   /// en: 'Receiving is off. Nearby devices can't find you'
   String get meHidden => 'Receiving is off. Nearby devices can\'t find you';
 
+  /// en: 'Turn on'
+  String get turnOn => 'Turn on';
+
   /// en: 'Just received'
   String get justReceived => 'Just received';
 
@@ -1062,26 +1068,11 @@ class Translations$shareme$home$en {
   /// en: 'Refresh'
   String get refresh => 'Refresh';
 
-  /// en: 'Drop files here to send'
-  String get dropTitle => 'Drop files here to send';
-
-  /// en: 'or press Ctrl+V to send the clipboard'
-  String get dropHint => 'or press Ctrl+V to send the clipboard';
-
-  /// en: 'or press ⌘V to send the clipboard'
-  String get dropHintMac => 'or press ⌘V to send the clipboard';
-
   /// en: 'Release, then choose who to send to'
   String get dropActive => 'Release, then choose who to send to';
 
-  /// en: 'Files'
-  String get pickFiles => 'Files';
-
   /// en: 'Folder'
   String get pickFolder => 'Folder';
-
-  /// en: 'Text'
-  String get sendTextOrLink => 'Text';
 
   /// en: 'Recent'
   String get recent => 'Recent';
@@ -1179,9 +1170,6 @@ class Translations$shareme$home$en {
 
   /// en: 'Send to'
   String get sendTo => 'Send to';
-
-  /// en: 'Drop here to send to {name}'
-  String dropTitleTo({required Object name}) => 'Drop here to send to ${name}';
 
   /// en: 'Send to {name}'
   String sendToName({required Object name}) => 'Send to ${name}';
@@ -1494,8 +1482,17 @@ class Translations$shareme$queue$en {
   /// en: 'Pick something'
   String get pick => 'Pick something';
 
-  /// en: 'Queued. It goes to {name} as soon as it's back'
-  String added({required Object name}) => 'Queued. It goes to ${name} as soon as it\'s back';
+  /// en: 'Queued'
+  String get added => 'Queued';
+
+  /// en: 'It goes out as soon as {name} is back'
+  String whenBack({required Object name}) => 'It goes out as soon as ${name} is back';
+
+  /// en: 'It goes out as soon as {name} is free'
+  String whenFree({required Object name}) => 'It goes out as soon as ${name} is free';
+
+  /// en: 'It goes out right after the one before it'
+  String get next => 'It goes out right after the one before it';
 
   /// en: 'Undo'
   String get undo => 'Undo';
@@ -1822,13 +1819,6 @@ class Translations$shareme$receive$en {
     n,
     one: '1 file was not received',
     other: '${n} files were not received',
-  );
-
-  /// en: '(one) {Received 1 item from {name}} (other) {Received {n} items from {name}}'
-  String quickSaved({required num n, required Object name}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(
-    n,
-    one: 'Received 1 item from ${name}',
-    other: 'Received ${n} items from ${name}',
   );
 }
 
@@ -2164,8 +2154,8 @@ class Translations$shareme$pair$en {
   /// en: 'Verified'
   String get verified => 'Verified';
 
-  /// en: 'Another computer: under Nearby on its home screen, click Pair next to this computer.'
-  String get nearbyHostHint => 'Another computer: under Nearby on its home screen, click Pair next to this computer.';
+  /// en: 'On the other computer, click the name at the top left, then Pair next to this computer.'
+  String get nearbyHostHint => 'On the other computer, click the name at the top left, then Pair next to this computer.';
 
   /// en: 'Pair'
   String get nearbyButton => 'Pair';
@@ -2367,6 +2357,12 @@ class Translations$shareme$settings$en {
 
   /// en: 'Keep history'
   String get saveToHistoryShort => 'Keep history';
+
+  /// en: 'Copy what arrives'
+  String get autoCopy => 'Copy what arrives';
+
+  /// en: 'Photos, texts and files, ready to paste'
+  String get autoCopyNote => 'Photos, texts and files, ready to paste';
 
   /// en: 'Tailscale'
   String get tailscaleRow => 'Tailscale';
@@ -2779,6 +2775,141 @@ class Translations$shareme$resume$en {
 
   /// en: '{percent}% received last time, continues from there'
   String receiveBefore({required Object percent}) => '${percent}% received last time, continues from there';
+}
+
+// Path: shareme.photos
+class Translations$shareme$photos$en {
+  Translations$shareme$photos$en.internal(this._root);
+
+  final Translations _root; // ignore: unused_field
+
+  // Translations
+
+  /// en: 'All'
+  String get all => 'All';
+
+  /// en: 'All photos'
+  String get allPhotos => 'All photos';
+
+  /// en: 'Albums'
+  String get albums => 'Albums';
+
+  /// en: '(one) {Send 1 photo} (other) {Send {n} photos}'
+  String sendPhotos({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(
+    n,
+    one: 'Send 1 photo',
+    other: 'Send ${n} photos',
+  );
+
+  /// en: '(one) {Send 1 item} (other) {Send {n} items}'
+  String sendItems({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(
+    n,
+    one: 'Send 1 item',
+    other: 'Send ${n} items',
+  );
+
+  /// en: 'Send when back'
+  String get whenBack => 'Send when back';
+
+  /// en: 'Allow access to photos'
+  String get allow => 'Allow access to photos';
+
+  /// en: 'Your newest photo goes here'
+  String get allowTitle => 'Your newest photo goes here';
+
+  /// en: 'Allow access, then sending takes one tap'
+  String get allowBody => 'Allow access, then sending takes one tap';
+
+  /// en: 'No photos yet'
+  String get none => 'No photos yet';
+
+  /// en: 'Only the photos you picked are visible'
+  String get some => 'Only the photos you picked are visible';
+
+  /// en: 'Change'
+  String get change => 'Change';
+
+  /// en: 'Preparing…'
+  String get preparing => 'Preparing…';
+
+  /// en: 'Sending {percent}%'
+  String sendingLine({required Object percent}) => 'Sending ${percent}%';
+
+  /// en: 'That photo is gone'
+  String get gone => 'That photo is gone';
+
+  /// en: 'Long'
+  String get long => 'Long';
+}
+
+// Path: shareme.arrive
+class Translations$shareme$arrive$en {
+  Translations$shareme$arrive$en.internal(this._root);
+
+  final Translations _root; // ignore: unused_field
+
+  // Translations
+
+  /// en: 'Copied'
+  String get copied => 'Copied';
+
+  /// en: 'Received'
+  String get received => 'Received';
+
+  /// en: '(one) {Photo copied} (other) {{n} photos copied}'
+  String photosCopied({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(
+    n,
+    one: 'Photo copied',
+    other: '${n} photos copied',
+  );
+
+  /// en: '(one) {Copied} (other) {{n} items copied}'
+  String itemsCopied({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(
+    n,
+    one: 'Copied',
+    other: '${n} items copied',
+  );
+
+  /// en: '(one) {Photo received} (other) {{n} photos received}'
+  String photosReceived({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(
+    n,
+    one: 'Photo received',
+    other: '${n} photos received',
+  );
+
+  /// en: '(one) {Received} (other) {{n} items received}'
+  String itemsReceived({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(
+    n,
+    one: 'Received',
+    other: '${n} items received',
+  );
+
+  /// en: 'Connection lost, waiting for the sender'
+  String get lost => 'Connection lost, waiting for the sender';
+
+  /// en: 'Not finished. It continues when sent again'
+  String get kept => 'Not finished. It continues when sent again';
+}
+
+// Path: shareme.wall
+class Translations$shareme$wall$en {
+  Translations$shareme$wall$en.internal(this._root);
+
+  final Translations _root; // ignore: unused_field
+
+  // Translations
+
+  /// en: 'Send to phone'
+  String get toPhone => 'Send to phone';
+
+  /// en: 'Send to PC'
+  String get toPc => 'Send to PC';
+
+  /// en: 'Photos, texts and files you receive go here'
+  String get empty => 'Photos, texts and files you receive go here';
+
+  /// en: 'Just now'
+  String get justNow => 'Just now';
 }
 
 // Path: receiveTab.infoBox

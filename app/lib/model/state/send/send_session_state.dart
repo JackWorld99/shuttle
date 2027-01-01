@@ -32,6 +32,13 @@ class SendSessionState with SendSessionStateMappable implements SessionState {
   final List<SendingTask>? sendingTasks; // used to cancel tasks
   final String? errorMessage;
 
+  /// Shuttle: the receiver has the request and leaves the decision to its user. As long as this is false while [status] is waiting, the
+  /// receiver may not even have been reached yet.
+  final bool deciding;
+
+  /// Shuttle: the send ended because there was no answer to its request: the receiver wasn't there
+  final bool unanswered;
+
   const SendSessionState({
     required this.sessionId,
     required this.remoteSessionId,
@@ -44,6 +51,8 @@ class SendSessionState with SendSessionStateMappable implements SessionState {
     required this.endTime,
     required this.sendingTasks,
     required this.errorMessage,
+    this.deciding = false,
+    this.unanswered = false,
   });
 
   /// Custom toString() to avoid printing the bytes.

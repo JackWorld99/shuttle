@@ -71,8 +71,11 @@ Future<void> initTray() async {
 }
 
 Future<void> hideToTray() async {
-  (await WinWindow.main())?.goesToTray(); // Shuttle
+  final window = await WinWindow.main(); // Shuttle
+  window?.goesToTray();
   await windowManager.hide();
+  // Shuttle: Windows does so itself for a window that was in view, but not for one that never was
+  window?.giveKeyboardBack();
   if (checkPlatform([TargetPlatform.macOS])) {
     // This will crash on Windows
     // https://github.com/localsend/localsend/issues/32

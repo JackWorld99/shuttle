@@ -25,6 +25,7 @@ import 'package:localsend_app/widget/shareme/content_stack.dart';
 import 'package:localsend_app/widget/shareme/device_avatar.dart';
 import 'package:localsend_app/widget/shareme/film_strip.dart';
 import 'package:localsend_app/widget/shareme/message_sheet.dart';
+import 'package:localsend_app/widget/shareme/notice.dart';
 import 'package:localsend_app/widget/shareme/send_text_sheet.dart' show looksLikeLink;
 import 'package:localsend_app/widget/shareme/sm_card.dart';
 import 'package:localsend_isolates/model/file_type.dart';
@@ -141,7 +142,7 @@ class _SmHistoryPageState extends State<SmHistoryPage> with Refena {
     // A flat list of day headers and record rows. ListView.builder only builds the items visible on screen.
     final items = <_Item>[];
     for (final day in _groupByDay(records)) {
-      items.add(_Item.day(_dayLabel(context, day.first.time)));
+      items.add(_Item.day(historyDayLabel(context, day.first.time)));
       for (var i = 0; i < day.length; i++) {
         items.add(_Item.row(day[i], index: i, count: day.length));
       }
@@ -181,10 +182,10 @@ class _SmHistoryPageState extends State<SmHistoryPage> with Refena {
           )
         else
           Padding(
-            padding: const EdgeInsets.fromLTRB(22, 14, 12, 0),
+            padding: const EdgeInsets.fromLTRB(0, 14, 12, 0),
             child: Row(
               children: [
-                Text(t.shareme.history.title, style: ShareMeText.headline.copyWith(color: c.ink)),
+                SmPageTitle(t.shareme.history.title),
                 const Spacer(),
                 if (hasAny)
                   IconButton(
@@ -225,6 +226,7 @@ class _SmHistoryPageState extends State<SmHistoryPage> with Refena {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             children: [
               for (final f in _Filter.values) ...[
+                if (f != _Filter.values.first) const SizedBox(width: 8),
                 _FilterChip(
                   label: switch (f) {
                     _Filter.all => t.shareme.history.all,
@@ -235,7 +237,6 @@ class _SmHistoryPageState extends State<SmHistoryPage> with Refena {
                   selected: _filter == f,
                   onTap: () => setState(() => _filter = f),
                 ),
-                const SizedBox(width: 8),
               ],
             ],
           ),
@@ -267,7 +268,9 @@ class _SmHistoryPageState extends State<SmHistoryPage> with Refena {
       },
       child: LayoutBuilder(
         builder: (context, box) => ListView.builder(
-          padding: EdgeInsets.only(bottom: 24) + EdgeInsets.symmetric(horizontal: smSideInset(box.maxWidth, maxWidth: 860)),
+          padding:
+              EdgeInsets.only(bottom: 24 + MediaQuery.paddingOf(context).bottom) +
+              EdgeInsets.symmetric(horizontal: smSideInset(box.maxWidth, maxWidth: 860)),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           itemCount: 1 + items.length,
           itemBuilder: (context, index) {
@@ -366,14 +369,11 @@ class HistoryRecord {
   /// Every file's SHA-256 was verified (only known for received files)
   bool get verified => received.isNotEmpty && message == null && received.every((e) => e.checksumVerified == true);
 
-  bool get allMedia => frames.isNotEmpty && frames.every((f) => _isMedia(f.fileType));
-
   /// Search: whether the file names, text or device name contain [query] (already lowercased)
   bool matches(String query) =>
       alias.toLowerCase().contains(query) ||
       (message?.toLowerCase().contains(query) ?? false) ||
       frames.any((f) => f.fileName.toLowerCase().contains(query));
-  bool get noMedia => frames.every((f) => !_isMedia(f.fileType));
 }
 
 bool _isMedia(FileType type) => type == FileType.image || type == FileType.video;
@@ -436,7 +436,7 @@ List<HistoryRecord> buildHistoryRecords(
             ? const []
             : [
                 for (final e in list.reversed) // in the order received
-                  FilmFrame(fileName: e.fileName, fileType: e.fileType, path: e.path, inGallery: e.savedToGallery),
+                  FilmFrame(fileName: e.fileName, fileType: e.fileType, path: e.path, inGallery: e.savedToGallery, galleryUri: e.galleryUri),
               ],
         bytes: list.fold(0, (a, e) => a + e.fileSize),
         message: first.isMessage ? first.fileName : null,
@@ -488,7 +488,8 @@ List<List<HistoryRecord>> _groupByDay(List<HistoryRecord> records) {
   return days;
 }
 
-String _dayLabel(BuildContext context, DateTime day) {
+/// "Today", "Yesterday", or the date
+String historyDayLabel(BuildContext context, DateTime day) {
   final today = DateUtils.dateOnly(DateTime.now());
   final d = DateUtils.dateOnly(day);
   final diff = today.difference(d).inDays;
@@ -507,7 +508,7 @@ String _hhmm(DateTime time) => '${time.hour.toString().padLeft(2, '0')}:${time.m
 /// Today: time only; other days: date + time
 String _whenLabel(BuildContext context, DateTime time) {
   final today = DateUtils.isSameDay(time, DateTime.now());
-  return today ? _hhmm(time) : '${_dayLabel(context, time)} ${_hhmm(time)}';
+  return today ? _hhmm(time) : '${historyDayLabel(context, time)} ${_hhmm(time)}';
 }
 
 String _failReason(SentHistoryEntry s) {
@@ -530,16 +531,6 @@ String _messageTitle(String message) {
   if (looksLikeLink(s)) return messageLabel(s.replaceFirst(RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://'), ''));
   final firstLine = s.split('\n').first.trim();
   return messageLabel(firstLine.isEmpty ? s : firstLine);
-}
-
-String _filesTitle(HistoryRecord r) {
-  final n = r.frames.length;
-  if (r.frames.every((f) => f.fileType == FileType.image)) return t.shareme.history.photoCount(n: n);
-  if (r.frames.every((f) => f.fileType == FileType.video)) return t.shareme.history.videoCount(n: n);
-  if (n == 1) return r.frames.first.fileName;
-  if (r.allMedia) return t.shareme.history.mediaCount(n: n);
-  if (r.noMedia) return t.shareme.history.fileCount(n: n);
-  return t.shareme.history.itemCount(n: n);
 }
 
 /// Deletes the records (after asking), and the received files of them when "Also delete the received files" is ticked. Sent
@@ -572,13 +563,7 @@ Future<bool> deleteHistoryRecords(BuildContext context, List<HistoryRecord> reco
       if (!await deleteReceivedFile(e.path!)) failed++;
     }
     if (context.mounted) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(failed == 0 ? t.shareme.history.filesDeleted(n: files.length) : t.shareme.history.filesNotDeleted(n: failed)),
-          ),
-        );
+      showNotice(context, failed == 0 ? t.shareme.history.filesDeleted(n: files.length) : t.shareme.history.filesNotDeleted(n: failed));
     }
   }
   return true;
@@ -685,7 +670,7 @@ class _FilterChip extends StatelessWidget {
               customBorder: const StadiumBorder(),
               onTap: onTap,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
                 child: Text(
                   label,
                   style: ShareMeText.labelSm.copyWith(
@@ -775,7 +760,7 @@ class HistoryRecordRow extends StatelessWidget {
     final r = record;
     final message = r.message;
     final failed = r.failed;
-    final title = message != null ? _messageTitle(message) : _filesTitle(r);
+    final title = message != null ? _messageTitle(message) : framesTitle(r.frames);
     final isQuote = message != null && !looksLikeLink(message);
 
     final meta = ShareMeText.meta.copyWith(color: c.ink2, fontSize: 13);
@@ -1071,7 +1056,9 @@ class _Empty extends StatelessWidget {
             )
           else
             ElevatedButton.icon(
-              onPressed: () async => pickAndSend(context, FilePickerOption.media),
+              // Opened from the phone's home screen: that is where the photos are
+              onPressed: () async =>
+                  ModalRoute.canPopOf(context) ?? false ? Navigator.of(context).pop() : await pickAndSend(context, FilePickerOption.media),
               icon: const Icon(LucideIcons.image, size: 18),
               label: Text(t.shareme.history.emptyAction),
             ),
@@ -1103,7 +1090,7 @@ class SmHistoryBatchPage extends StatelessWidget {
 
     Future<void> open(FilmFrame f) async {
       if (f.inGallery && checkPlatform([TargetPlatform.android])) {
-        await android_channel.openGallery();
+        await android_channel.openGallery(uri: f.galleryUri);
       } else if (f.path != null) {
         await openFile(context, f.fileType, f.path!);
       }
@@ -1141,7 +1128,7 @@ class SmHistoryBatchPage extends StatelessWidget {
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              _filesTitle(r),
+                              framesTitle(r.frames),
                               style: ShareMeText.display.copyWith(color: c.ink),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
@@ -1228,7 +1215,10 @@ class SmHistoryBatchPage extends StatelessWidget {
             ),
           ),
           if (inGallery && checkPlatform([TargetPlatform.android]))
-            _BottomButton(label: t.shareme.receive.viewInGallery, onPressed: () async => android_channel.openGallery())
+            _BottomButton(
+              label: t.shareme.receive.viewInGallery,
+              onPressed: () async => android_channel.openGallery(uri: media.where((f) => f.inGallery).firstOrNull?.galleryUri),
+            )
           else if (folderFile != null && checkPlatformIsDesktop())
             _BottomButton(
               label: t.shareme.receive.openFolder,

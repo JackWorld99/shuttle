@@ -36,6 +36,60 @@ void main() {
     });
   });
 
+  group('the log', () {
+    late Directory dir;
+    late LineWriter log;
+    setUp(() {
+      dir = Directory('build/shareme_diagnostics_log_test')..createSync(recursive: true);
+      log = LineWriter(File('${dir.path}/test.log'));
+    });
+    tearDown(() => dir.deleteSync(recursive: true));
+    List<String> lines() => log.file.existsSync() ? log.file.readAsLinesSync() : [];
+
+    test('nobody waits for a line, and all of them get there in order', () async {
+      log.file.writeAsStringSync('before\n');
+      for (var i = 0; i < 40; i++) {
+        log.add('line $i');
+        if (i % 7 == 0) await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      await log.written;
+      expect(lines(), ['before', for (var i = 0; i < 40; i++) 'line $i']);
+
+      log.add('later');
+      expect(lines(), hasLength(41), reason: 'the line is still on its way');
+      await log.written;
+      expect(lines().last, 'later');
+    });
+
+    test('when the app quits, the last line is in the file at once', () async {
+      log.add('quit');
+      log.finish();
+      expect(lines(), ['quit']);
+      await log.written;
+      expect(lines(), ['quit']);
+    });
+
+    test('quitting in the middle of a write: no line is missing', () async {
+      for (var i = 0; i < 20; i++) {
+        log.add('line $i');
+        if (i == 10) await Future<void>.delayed(Duration.zero);
+      }
+      log.finish();
+      expect(lines(), containsAll([for (var i = 0; i < 20; i++) 'line $i']));
+      await log.written;
+    });
+
+    test('a folder that is gone: no error, and it works again once it is back', () async {
+      dir.deleteSync(recursive: true);
+      log.add('lost');
+      await log.written;
+      dir.createSync(recursive: true);
+      log.add('here');
+      await log.written;
+      expect(lines(), ['here']);
+    });
+  });
+
   group('alive gaps', () {
     final last = DateTime(2026, 11, 20, 1, 10);
 

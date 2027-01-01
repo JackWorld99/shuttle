@@ -132,6 +132,12 @@ class Translations$shareme$zh_CN extends Translations$shareme$en {
   late final Translations$shareme$update$zh_CN update = Translations$shareme$update$zh_CN.internal(_root);
   @override
   late final Translations$shareme$resume$zh_CN resume = Translations$shareme$resume$zh_CN.internal(_root);
+  @override
+  late final Translations$shareme$photos$zh_CN photos = Translations$shareme$photos$zh_CN.internal(_root);
+  @override
+  late final Translations$shareme$arrive$zh_CN arrive = Translations$shareme$arrive$zh_CN.internal(_root);
+  @override
+  late final Translations$shareme$wall$zh_CN wall = Translations$shareme$wall$zh_CN.internal(_root);
 }
 
 // Path: general
@@ -927,6 +933,8 @@ class Translations$shareme$home$zh_CN extends Translations$shareme$home$en {
   @override
   String get meHidden => '接收已关闭，附近的设备找不到你';
   @override
+  String get turnOn => '打开';
+  @override
   String get justReceived => '刚收到';
   @override
   String get allHistory => '全部记录';
@@ -947,19 +955,9 @@ class Translations$shareme$home$zh_CN extends Translations$shareme$home$en {
   @override
   String get refresh => '刷新';
   @override
-  String get dropTitle => '拖到这里发送';
-  @override
-  String get dropHint => '或按 Ctrl+V 发剪贴板';
-  @override
-  String get dropHintMac => '或按 ⌘V 发剪贴板';
-  @override
   String get dropActive => '松手，再选发给谁';
   @override
-  String get pickFiles => '选文件';
-  @override
   String get pickFolder => '文件夹';
-  @override
-  String get sendTextOrLink => '文字';
   @override
   String get recent => '最近';
   @override
@@ -1024,8 +1022,6 @@ class Translations$shareme$home$zh_CN extends Translations$shareme$home$en {
   String get sendMedia => '照片和视频';
   @override
   String get sendTo => '发给';
-  @override
-  String dropTitleTo({required Object name}) => '拖到这里，发给 ${name}';
   @override
   String sendToName({required Object name}) => '发给 ${name}';
   @override
@@ -1245,7 +1241,13 @@ class Translations$shareme$queue$zh_CN extends Translations$shareme$queue$en {
   @override
   String get pick => '选要发的';
   @override
-  String added({required Object name}) => '已放进待发，${name} 上线后自动发';
+  String get added => '已放进待发';
+  @override
+  String whenBack({required Object name}) => '${name} 上线后自动发';
+  @override
+  String whenFree({required Object name}) => '${name} 空下来就自动发';
+  @override
+  String get next => '前面的发完，接着就发';
   @override
   String get undo => '撤销';
   @override
@@ -1472,11 +1474,6 @@ class Translations$shareme$receive$zh_CN extends Translations$shareme$receive$en
   String failedTitle({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(
     n,
     other: '${n} 个没收到',
-  );
-  @override
-  String quickSaved({required num n, required Object name}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(
-    n,
-    other: '已收到 ${name} 发来的 ${n} 项',
   );
 }
 
@@ -1708,7 +1705,7 @@ class Translations$shareme$pair$zh_CN extends Translations$shareme$pair$en {
   @override
   String get verified => '已核对';
   @override
-  String get nearbyHostHint => '另一台电脑：在它首页的「附近」里点这台电脑的「配⁠对」。';
+  String get nearbyHostHint => '在另一台电脑上点左上角的名字，再点这台电脑旁边的「配⁠对」。';
   @override
   String get nearbyButton => '配对';
   @override
@@ -1842,6 +1839,10 @@ class Translations$shareme$settings$zh_CN extends Translations$shareme$settings$
   String get localsendSettingsNote => '端口、加密等';
   @override
   String get saveToHistoryShort => '记下收发记录';
+  @override
+  String get autoCopy => '收到后自动复制';
+  @override
+  String get autoCopyNote => '照片、文字和文件，收到就能粘贴';
   @override
   String get tailscaleRow => 'Tailscale';
   @override
@@ -2120,6 +2121,107 @@ class Translations$shareme$resume$zh_CN extends Translations$shareme$resume$en {
   String receiveKept({required Object percent}) => '没收完（已收 ${percent}%）· 对方重新发送时会接着收，3 天内有效';
   @override
   String receiveBefore({required Object percent}) => '上次收到 ${percent}%，这次接着收';
+}
+
+// Path: shareme.photos
+class Translations$shareme$photos$zh_CN extends Translations$shareme$photos$en {
+  Translations$shareme$photos$zh_CN.internal(TranslationsZhCn root) : this._root = root, super.internal(root);
+
+  final TranslationsZhCn _root; // ignore: unused_field
+
+  // Translations
+  @override
+  String get all => '全部';
+  @override
+  String get allPhotos => '全部照片';
+  @override
+  String get albums => '相册';
+  @override
+  String sendPhotos({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(
+    n,
+    other: '发送 ${n} 张',
+  );
+  @override
+  String sendItems({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(
+    n,
+    other: '发送 ${n} 个',
+  );
+  @override
+  String get whenBack => '上线后发';
+  @override
+  String get allow => '允许访问照片';
+  @override
+  String get allowTitle => '最新的照片会放在这里';
+  @override
+  String get allowBody => '允许后，打开就能直接发';
+  @override
+  String get none => '还没有照片';
+  @override
+  String get some => '只能看到你选过的照片';
+  @override
+  String get change => '更改';
+  @override
+  String get preparing => '准备中…';
+  @override
+  String sendingLine({required Object percent}) => '正在发送 ${percent}%';
+  @override
+  String get gone => '找不到这张照片了';
+  @override
+  String get long => '长图';
+}
+
+// Path: shareme.arrive
+class Translations$shareme$arrive$zh_CN extends Translations$shareme$arrive$en {
+  Translations$shareme$arrive$zh_CN.internal(TranslationsZhCn root) : this._root = root, super.internal(root);
+
+  final TranslationsZhCn _root; // ignore: unused_field
+
+  // Translations
+  @override
+  String get copied => '已复制';
+  @override
+  String get received => '已收到';
+  @override
+  String photosCopied({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(
+    n,
+    other: '${n} 张已复制',
+  );
+  @override
+  String itemsCopied({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(
+    n,
+    other: '${n} 项已复制',
+  );
+  @override
+  String photosReceived({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(
+    n,
+    other: '已收到 ${n} 张',
+  );
+  @override
+  String itemsReceived({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(
+    n,
+    other: '已收到 ${n} 项',
+  );
+  @override
+  String get lost => '连接断了，等对方接着发';
+  @override
+  String get kept => '没收完，对方再发会接着收';
+}
+
+// Path: shareme.wall
+class Translations$shareme$wall$zh_CN extends Translations$shareme$wall$en {
+  Translations$shareme$wall$zh_CN.internal(TranslationsZhCn root) : this._root = root, super.internal(root);
+
+  final TranslationsZhCn _root; // ignore: unused_field
+
+  // Translations
+  @override
+  String get toPhone => '发到手机';
+  @override
+  String get toPc => '发到电脑';
+  @override
+  String get empty => '收到的照片、文字和文件会铺在这里';
+  @override
+  String get justNow => '刚刚';
 }
 
 // Path: receiveTab.infoBox

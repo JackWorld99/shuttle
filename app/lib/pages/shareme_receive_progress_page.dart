@@ -5,7 +5,6 @@ import 'package:localsend_app/config/shareme_theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/state/server/receive_session_state.dart';
 import 'package:localsend_app/model/state/server/receiving_file.dart';
-import 'package:localsend_app/pages/web_share_page.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
@@ -14,6 +13,7 @@ import 'package:localsend_app/util/native/channel/android_channel.dart' as andro
 import 'package:localsend_app/util/native/open_file.dart';
 import 'package:localsend_app/util/native/open_folder.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/util/native/stay_awake.dart';
 import 'package:localsend_app/util/shareme_format.dart';
 import 'package:localsend_app/util/shareme_own_page.dart';
 import 'package:localsend_app/util/shareme_resume.dart';
@@ -31,9 +31,7 @@ import 'package:localsend_isolates/model/file_status.dart';
 import 'package:localsend_isolates/model/file_type.dart';
 import 'package:localsend_isolates/model/session_status.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:refena_flutter/addons.dart';
 import 'package:refena_flutter/refena_flutter.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// Shuttle: receive progress + done page.
 /// Replaces LocalSend's ProgressPage on the receiving side (the sending side uses SmSendPage).
@@ -63,8 +61,6 @@ class _SmReceiveProgressPageState extends State<SmReceiveProgressPage> with Refe
   /// The page as last built while its session existed: stays on screen during the exit animation (see SmSendPage)
   Widget? _last;
 
-  bool get _useWakelock => checkPlatformIsNot([TargetPlatform.android]);
-
   @override
   void initState() {
     super.initState();
@@ -83,29 +79,21 @@ class _SmReceiveProgressPageState extends State<SmReceiveProgressPage> with Refe
       }
       setState(() {});
     });
-    if (_useWakelock) {
-      try {
-        unawaited(WakelockPlus.enable());
-      } catch (_) {}
-    }
+    StayAwake.begin();
   }
 
   @override
   void dispose() {
     _tick?.cancel();
     _resultTimer?.cancel();
-    if (_useWakelock) {
-      try {
-        unawaited(WakelockPlus.disable());
-      } catch (_) {}
-    }
+    StayAwake.end();
     super.dispose();
   }
 
   /// "Stop receiving?" is open
   bool _asking = false;
 
-  void _leave() => closeOwnPage(context, () => context.global.dispatch(NavigateAction.popUntil<WebSharePage>()), ownSheet: _asking);
+  void _leave() => closeOwnPage(context, ownSheet: _asking);
 
   /// Leaving mid-transfer first asks to confirm the cancel (as in LocalSend); once finished, it closes the session.
   Future<void> _exit() async {
@@ -158,6 +146,7 @@ class _SmReceiveProgressPageState extends State<SmReceiveProgressPage> with Refe
         if (!didPop) await _exit();
       },
       child: SmScaffold(
+        noticeBottom: BottomActions.noticeBottom,
         body: SafeArea(
           child: Column(
             children: [
@@ -270,7 +259,13 @@ class _Receiving extends StatelessWidget {
     // Files that are already here come first, so the pictures show up as they arrive
     final frames = [
       for (final f in [...accepted.where((f) => f.path != null || f.savedToGallery), ...accepted.where((f) => f.path == null && !f.savedToGallery)])
-        FilmFrame(fileName: f.desiredName ?? f.file.fileName, fileType: f.file.fileType, path: f.path, inGallery: f.savedToGallery),
+        FilmFrame(
+          fileName: f.desiredName ?? f.file.fileName,
+          fileType: f.file.fileType,
+          path: f.path,
+          inGallery: f.savedToGallery,
+          galleryUri: f.galleryUri,
+        ),
     ];
     return TransferStage(
       phase: phase,
@@ -356,7 +351,7 @@ class _Received extends StatelessWidget {
 
     Future<void> open(ReceivingFile f) async {
       if (f.savedToGallery) {
-        await android_channel.openGallery();
+        await android_channel.openGallery(uri: f.galleryUri);
       } else if (f.path != null) {
         await openFile(context, f.file.fileType, f.path!);
       }
@@ -403,6 +398,7 @@ class _Received extends StatelessWidget {
                   fileType: f.file.fileType,
                   path: f.path,
                   inGallery: f.savedToGallery,
+                  galleryUri: f.galleryUri,
                 ),
             ],
             onTap: (i) async => open(media[i]),
@@ -457,7 +453,10 @@ class _Received extends StatelessWidget {
       children: [
         Expanded(child: SmFadeBottom(child: list)),
         if (inGallery)
-          _SingleAction(label: t.shareme.receive.viewInGallery, onPressed: () async => android_channel.openGallery())
+          _SingleAction(
+            label: t.shareme.receive.viewInGallery,
+            onPressed: () async => android_channel.openGallery(uri: media.where((f) => f.savedToGallery).firstOrNull?.galleryUri),
+          )
         else if (openable.length == 1)
           BottomActions(
             secondaryLabel: t.shareme.receive.openFolder,

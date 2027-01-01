@@ -3,7 +3,10 @@ import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:localsend_app/provider/network/send_provider.dart';
+import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_isolates/model/session_status.dart';
 import 'package:localsend_isolates/util/file_path_helper.dart';
 import 'package:localsend_isolates/util/logger.dart';
 import 'package:logging/logging.dart';
@@ -16,9 +19,14 @@ final _logger = Logger('ClearCacheAction');
 
 /// Clears the cache.
 /// It runs on a separate isolate to avoid blocking the UI.
+///
+/// Shuttle: but not while something is being sent, or offered with a link. What other apps share is a copy in there, and it may not have
+/// been opened yet. The next time clears it.
 class ClearCacheAction extends AsyncGlobalAction {
   @override
   Future<void> reduce() async {
+    final sending = ref.read(sendProvider).values.any((s) => s.status == SessionStatus.waiting || s.status == SessionStatus.sending);
+    if (sending || ref.read(serverProvider)?.webDownloadState != null) return;
     // The token statement must be outside the lambda because it must be executed on the root isolate.
     final token = ServicesBinding.rootIsolateToken!;
     await Isolate.run(() => _clear(token));

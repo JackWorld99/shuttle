@@ -10,6 +10,7 @@ class ReceivingFile with ReceivingFileMappable {
   final String? desiredName; // not null when accepted
   final String? path; // when finished
   final bool savedToGallery; // when finished
+  final String? galleryUri; // Shuttle: when finished, its entry in the gallery if known
   final String? errorMessage; // when failed; the live status is tracked in fileTransferProvider
 
   const ReceivingFile({
@@ -18,6 +19,7 @@ class ReceivingFile with ReceivingFileMappable {
     required this.desiredName,
     required this.path,
     required this.savedToGallery,
+    this.galleryUri,
     required this.errorMessage,
   });
 }

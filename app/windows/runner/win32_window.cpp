@@ -134,7 +134,10 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
-  HWND window = CreateWindow(
+  // Shuttle: WS_EX_NOACTIVATE is taken away when the window is shown
+  // (leavesTray in win_window.dart)
+  HWND window = CreateWindowEx(
+      starts_hidden_ ? WS_EX_NOACTIVATE : 0,
       window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
@@ -246,7 +249,10 @@ void Win32Window::SetChildContent(HWND content) {
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
              frame.bottom - frame.top, true);
 
-  SetFocus(child_content_);
+  // Shuttle: a hidden window waits for WM_ACTIVATE
+  if (!starts_hidden_) {
+    SetFocus(child_content_);
+  }
 }
 
 RECT Win32Window::GetClientArea() {
@@ -257,6 +263,10 @@ RECT Win32Window::GetClientArea() {
 
 HWND Win32Window::GetHandle() {
   return window_handle_;
+}
+
+void Win32Window::SetStartsHidden(bool starts_hidden) {
+  starts_hidden_ = starts_hidden;
 }
 
 void Win32Window::SetQuitOnClose(bool quit_on_close) {

@@ -85,6 +85,12 @@ class ReceiveHistoryEntryMapper extends ClassMapperBase<ReceiveHistoryEntry> {
     _$batchId,
     opt: true,
   );
+  static String? _$galleryUri(ReceiveHistoryEntry v) => v.galleryUri;
+  static const Field<ReceiveHistoryEntry, String> _f$galleryUri = Field(
+    'galleryUri',
+    _$galleryUri,
+    opt: true,
+  );
 
   @override
   final MappableFields<ReceiveHistoryEntry> fields = const {
@@ -100,6 +106,7 @@ class ReceiveHistoryEntryMapper extends ClassMapperBase<ReceiveHistoryEntry> {
     #senderFingerprint: _f$senderFingerprint,
     #checksumVerified: _f$checksumVerified,
     #batchId: _f$batchId,
+    #galleryUri: _f$galleryUri,
   };
 
   static ReceiveHistoryEntry _instantiate(DecodingData data) {
@@ -116,6 +123,7 @@ class ReceiveHistoryEntryMapper extends ClassMapperBase<ReceiveHistoryEntry> {
       senderFingerprint: data.dec(_f$senderFingerprint),
       checksumVerified: data.dec(_f$checksumVerified),
       batchId: data.dec(_f$batchId),
+      galleryUri: data.dec(_f$galleryUri),
     );
   }
 
@@ -202,6 +210,7 @@ abstract class ReceiveHistoryEntryCopyWith<
     String? senderFingerprint,
     bool? checksumVerified,
     String? batchId,
+    String? galleryUri,
   });
   ReceiveHistoryEntryCopyWith<$R2, $In, $Out2> $chain<$R2, $Out2>(
     Then<$Out2, $R2> t,
@@ -230,6 +239,7 @@ class _ReceiveHistoryEntryCopyWithImpl<$R, $Out>
     Object? senderFingerprint = $none,
     Object? checksumVerified = $none,
     Object? batchId = $none,
+    Object? galleryUri = $none,
   }) => $apply(
     FieldCopyWithData({
       if (id != null) #id: id,
@@ -244,6 +254,7 @@ class _ReceiveHistoryEntryCopyWithImpl<$R, $Out>
       if (senderFingerprint != $none) #senderFingerprint: senderFingerprint,
       if (checksumVerified != $none) #checksumVerified: checksumVerified,
       if (batchId != $none) #batchId: batchId,
+      if (galleryUri != $none) #galleryUri: galleryUri,
     }),
   );
   @override
@@ -263,6 +274,7 @@ class _ReceiveHistoryEntryCopyWithImpl<$R, $Out>
     ),
     checksumVerified: data.get(#checksumVerified, or: $value.checksumVerified),
     batchId: data.get(#batchId, or: $value.batchId),
+    galleryUri: data.get(#galleryUri, or: $value.galleryUri),
   );
 
   @override

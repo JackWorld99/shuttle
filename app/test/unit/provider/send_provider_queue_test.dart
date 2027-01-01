@@ -8,8 +8,10 @@ import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/http_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
+import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/sent_history_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
+import 'package:localsend_app/util/native/cache_helper.dart';
 import 'package:localsend_app/util/notification_strings.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/model/device.dart';
@@ -34,20 +36,24 @@ class _SyncState extends Fake implements SyncState {}
 
 class _Settings extends Fake implements SettingsState {
   @override
+  final SendMode sendMode;
+
+  _Settings(this.sendMode);
+
+  @override
   bool get createChecksums => false;
 
   @override
   bool get https => true;
-
-  @override
-  SendMode get sendMode => SendMode.multiple;
 }
 
 class _TestSettingsService extends SettingsService {
-  _TestSettingsService(super.persistence);
+  final SendMode mode;
+
+  _TestSettingsService(super.persistence, this.mode);
 
   @override
-  SettingsState init() => _Settings();
+  SettingsState init() => _Settings(mode);
 }
 
 class _History extends MockPersistenceService {
@@ -104,10 +110,11 @@ class _HttpClientCollection extends Fake implements HttpClientCollection {
   RsHttpClient pinnedTo(String fingerprint, {int? timeoutMs}) => client;
 }
 
-RefenaContainer _container(RsHttpClient client, PersistenceService persistence) => RefenaContainer(
+RefenaContainer _container(RsHttpClient client, PersistenceService persistence, {SendMode mode = SendMode.multiple}) => RefenaContainer(
   overrides: [
     persistenceProvider.overrideWithValue(persistence),
-    settingsProvider.overrideWithNotifier((ref) => _TestSettingsService(persistence)),
+    globalReduxProvider.overrideWithGlobalReducer(reducer: {ClearCacheAction: null}),
+    settingsProvider.overrideWithNotifier((ref) => _TestSettingsService(persistence, mode)),
     httpProvider.overrideWithBuilder((_) => _HttpClientCollection(client)),
     deviceFullInfoProvider.overrideWithBuilder((_) => _device('self')),
     parentIsolateProvider.overrideWithReducer(
@@ -168,6 +175,23 @@ void main() {
     expect(result.state.status, SessionStatus.finished);
     expect(result.statuses, {'f1': FileStatus.finished});
     expect(sender.takeResult('s1'), isNull, reason: 'taken once');
+  });
+
+  test('what is selected while a send runs by itself is something else, and stays selected', () async {
+    final client = _HttpClient(
+      (payload) async => PrepareUploadResult(
+        statusCode: 200,
+        response: PrepareUploadResponseDto(sessionId: 'remote', files: {for (final id in payload.files.keys) id: 'token-$id'}),
+      ),
+    );
+    final ref = _container(client, _History(), mode: SendMode.single);
+    final sender = ref.notifier(sendProvider);
+    ref.redux(selectedSendingFilesProvider).dispatch(AddMessageAction(message: 'Pasted meanwhile'));
+
+    sender.trackResult('s4');
+    await sender.startSession(target: _device('target'), files: [_photo], background: true, sessionId: 's4', fileIds: ['f1']);
+    expect(sender.takeResult('s4')!.state.status, SessionStatus.finished);
+    expect(ref.read(selectedSendingFilesProvider), hasLength(1));
   });
 
   test('an unattended send to a device that wants a PIN stops instead of opening the PIN dialog', () async {

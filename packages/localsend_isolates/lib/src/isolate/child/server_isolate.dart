@@ -296,6 +296,10 @@ class HttpServerFileUploadResultEvent extends HttpServerEvent {
   /// Whether the file ended up in the OS gallery.
   final bool savedToGallery;
 
+  /// Shuttle: the content URI of its entry there, where it is known (Android 10+).
+  /// The gallery may have numbered the name, so it can't be found by that.
+  final String? galleryUri;
+
   /// `null` if the file has been saved successfully.
   final String? error;
 
@@ -310,6 +314,7 @@ class HttpServerFileUploadResultEvent extends HttpServerEvent {
     required this.path,
     required this.savedToGallery,
     required this.error,
+    this.galleryUri,
     this.partialSaved,
   });
 }
@@ -424,7 +429,23 @@ class _ReceiveSession {
   bool cancelled = false;
 
   _ReceiveSession(this.config);
+
+  /// Shuttle: completes once the app has been told what became of every file
+  /// that was sent.
+  ///
+  /// For the sender a file has arrived as soon as it is written, and what it
+  /// sends next may be here at once. The file still gets its name after that,
+  /// and Android takes a look at it. The next request used to overtake it now
+  /// and then: the file then belonged to a session that was over, and although
+  /// it was in its folder, it was in no history (found 2026-12-24, one in forty
+  /// photos sent one after the other).
+  Future<void> reported() async {
+    await Future.wait([for (final queue in uploads.values) queue.done]).timeout(_reportTimeout, onTimeout: () => const []);
+  }
 }
+
+/// Shuttle: how long the next request waits for the files of the last one
+const _reportTimeout = Duration(seconds: 15);
 
 /// Holds the active receive session, set when a prepare-upload request is accepted.
 final _receiveSessionProvider = Provider((ref) => _ReceiveSessionHolder());
@@ -513,6 +534,7 @@ Future<void> setupHttpServerIsolate(
                 case RsServerEvent_PrepareUpload(:final sessionId, :final ip, :final info, :final certFingerprint, :final files, :final resume):
                   // The Rust server is the authority on the single-session
                   // invariant: a new request means the old session is over.
+                  await holder.session?.reported(); // Shuttle
                   holder.session = null;
                   emit(
                     HttpServerPrepareUploadEvent(
@@ -565,9 +587,12 @@ Future<void> setupHttpServerIsolate(
                 case RsServerEvent_SessionEnd(:final sessionId, :final reason):
                   if (holder.session?.config.sessionId == sessionId) {
                     // Shuttle: a sender's cancel discards what it sent; a session
-                    // replaced by its continuation keeps it.
+                    // replaced by its continuation keeps it. A finished one ends
+                    // when the app knows about all of its files.
                     if (reason == SessionEndReasonV2.cancelled) {
                       holder.session!.cancelled = true;
+                    } else if (reason == SessionEndReasonV2.finished) {
+                      await holder.session!.reported();
                     }
                     holder.session = null;
                   }
@@ -842,6 +867,7 @@ Future<void> _handleFileUpload({
         fileId: fileId,
         path: filePath,
         savedToGallery: savedToGallery,
+        galleryUri: savedToGallery && target.kind == FileSaveKind.gallery ? target.displayPath : null,
         error: null,
       ),
     );

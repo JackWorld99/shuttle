@@ -7,8 +7,14 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Point
+import android.graphics.Rect
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -26,14 +32,20 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 
+/// Shuttle: not part of the Android SDK, but every gallery knows it
+private const val ACTION_REVIEW = "com.android.camera.action.REVIEW"
 private const val CHANNEL = "org.localsend.localsend_app/localsend"
 private const val REQUEST_CODE_PICK_DIRECTORY = 1
 private const val REQUEST_CODE_PICK_DIRECTORY_PATH = 2
@@ -91,6 +103,13 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
     }
 
+    /// Shuttle: going back on the home screen puts the app away, as Android 12 and later do with the apps they start. Flutter would end this
+    /// activity instead, and with it whatever is being sent or received, without a word.
+    override fun popSystemNavigator(): Boolean {
+        moveTaskToBack(true)
+        return true
+    }
+
     private fun onShareIntentReady() {
         shareIntentReady = true
         val pending = pendingShareIntents.toList()
@@ -106,6 +125,11 @@ class MainActivity : FlutterActivity() {
         const val ACTION_SEND_CLIPBOARD = "com.jackw.shareme.SEND_CLIPBOARD"
         const val EXTRA_TILE_TOKEN = "com.jackw.shareme.TILE_TOKEN"
         private const val INTERNAL_PREFS = "shuttle_internal"
+
+        /// Reads [handleGetSystemThumbnail] and [handleGetPictureTop]: several at once, because a wall of photos asks for many. Idle threads end by themselves.
+        private val thumbnailExecutor by lazy {
+            ThreadPoolExecutor(4, 4, 10, TimeUnit.SECONDS, LinkedBlockingQueue()).apply { allowCoreThreadTimeOut(true) }
+        }
 
         /// Shared secret between the quick settings tile and this activity: generated randomly (128 bits) on first use
         /// and stored in this app's private preferences, which other apps cannot read.
@@ -178,8 +202,12 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
 
+                // Shuttle: the small pictures of the photo wall and the home screen
+                "getSystemThumbnail" -> handleGetSystemThumbnail(call, result)
+                "getPictureTop" -> handleGetPictureTop(call, result)
+
                 "openGallery" -> {
-                    openGallery()
+                    openGallery(call.argument<String>("uri"))
                     result.success(null)
                 }
 
@@ -434,6 +462,73 @@ class MainActivity : FlutterActivity() {
             } catch (e: Exception) {
                 mainHandler.post { result.error("MEDIA_STORE_FAILED", e.message ?: e.toString(), null) }
             }
+        }
+    }
+
+    /// The small picture that Android itself makes of every photo and video and then keeps (Android 10 and later), as the file it is:
+    /// reading it takes a few milliseconds, making one from the original up to half a second. Null where there is none.
+    private fun handleGetSystemThumbnail(call: MethodCall, result: MethodChannel.Result) {
+        val id = call.argument<String>("id")?.toLongOrNull()
+        val isVideo = call.argument<Boolean>("isVideo") ?: false
+        if (id == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            result.success(null)
+            return
+        }
+        thumbnailExecutor.execute {
+            val bytes = try {
+                // Android keeps one size only. Asking for a large one makes sure that it comes as it is.
+                val options = Bundle().apply { putParcelable(ContentResolver.EXTRA_SIZE, Point(1024, 1024)) }
+                contentResolver.openTypedAssetFileDescriptor(ContentUris.withAppendedId(mediaCollection(!isVideo), id), "image/*", options)
+                    ?.use { file -> file.createInputStream().use { it.readBytes() } }
+            } catch (e: Exception) {
+                // Deleted meanwhile, or nothing Android can read
+                null
+            }
+            mainHandler.post { result.success(bytes) }
+        }
+    }
+
+    /// The upper end of a very tall picture (a screenshot that was scrolled along), as an encoded image at least "width" pixels wide:
+    /// as much of it as has the shape "ratio" (width by height). Only that part is read, however long the picture is. Null where Android
+    /// can't read a part of it.
+    private fun handleGetPictureTop(call: MethodCall, result: MethodChannel.Result) {
+        val id = call.argument<String>("id")?.toLongOrNull()
+        val width = call.argument<Int>("width") ?: 0
+        val ratio = call.argument<Double>("ratio") ?: 0.0
+        if (id == null || width <= 0 || ratio <= 0) {
+            result.success(null)
+            return
+        }
+        thumbnailExecutor.execute {
+            val bytes = try {
+                contentResolver.openInputStream(ContentUris.withAppendedId(mediaCollection(true), id))?.use { stream ->
+                    @Suppress("DEPRECATION")
+                    val decoder = BitmapRegionDecoder.newInstance(stream, false)
+                    try {
+                        decoder?.let { encodedTop(it, width, ratio) }
+                    } finally {
+                        decoder?.recycle()
+                    }
+                }
+            } catch (e: Exception) {
+                // Deleted meanwhile, or a format that can only be read as a whole
+                null
+            }
+            mainHandler.post { result.success(bytes) }
+        }
+    }
+
+    private fun encodedTop(decoder: BitmapRegionDecoder, width: Int, ratio: Double): ByteArray? {
+        val options = BitmapFactory.Options()
+        // Steps of two are read at once, without scaling afterwards
+        options.inSampleSize = 1
+        while (decoder.width / (options.inSampleSize * 2) >= width) options.inSampleSize *= 2
+        val height = minOf(decoder.height, (decoder.width / ratio).toInt())
+        val top = decoder.decodeRegion(Rect(0, 0, decoder.width, height), options) ?: return null
+        return ByteArrayOutputStream().use { out ->
+            top.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            top.recycle()
+            out.toByteArray()
         }
     }
 
@@ -816,12 +911,29 @@ class MainActivity : FlutterActivity() {
         return false
     }
 
-    private fun openGallery() {
-        val intent = Intent()
-        intent.action = Intent.ACTION_VIEW
-        intent.type = "image/*"
+    /// Shuttle: with [uriStr], shows this very photo or video. One that was deleted since has no type: then the gallery as a whole.
+    private fun openGallery(uriStr: String?) {
+        val uri = uriStr?.let(Uri::parse)
+        val type = uri?.let(contentResolver::getType)
+        if (type == null) {
+            val gallery = ownGallery(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY), 0)
+            startActivity(gallery?.let(packageManager::getLaunchIntentForPackage) ?: Intent(Intent.ACTION_VIEW).setType("image/*"))
+            return
+        }
+        // Chats, office suites and many others say that they can view photos, so Android would ask every time. Only galleries take part
+        // in what a camera does to show the photo it just took (Open Camera does the same).
+        val intent = Intent(ACTION_REVIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val gallery = ownGallery(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        if (gallery != null) intent.setPackage(gallery) else intent.action = Intent.ACTION_VIEW
         startActivity(intent)
     }
+
+    /// Of the apps that take [intent], the one that came with the phone. Some phones come with Google's as well: the maker's own first.
+    private fun ownGallery(intent: Intent, flags: Int): String? = packageManager.queryIntentActivities(intent, flags)
+        .map { it.activityInfo.applicationInfo }
+        .filter { it.flags and ApplicationInfo.FLAG_SYSTEM != 0 }
+        .minByOrNull { it.packageName.startsWith("com.google.") }
+        ?.packageName
 
     // ───────── Shuttle: shortcuts to Xiaomi's background settings ─────────
     // Xiaomi does not document these screens. The component names come from community findings (Stack Overflow /

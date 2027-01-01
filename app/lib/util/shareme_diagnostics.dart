@@ -5,7 +5,8 @@
 // - Shuttle disappearing (e.g. after sleep) without a crash record: was it a clean exit, was it killed, or did it crash.
 //
 // How (Windows only):
-// - A diagnostics-only log file, shuttle-diagnostics.log, with two categories: auto-update ("Update") and start / exit ("Lifecycle").
+// - A diagnostics-only log file, shuttle-diagnostics.log, with three categories: auto-update ("Update"), start / exit ("Lifecycle") and
+//   popups that came late or not at all ("SmPopup": what took so long, not what was in them).
 //   No transferred file names, device names or text content. Past 512 KB it rotates (the old file is kept as .1).
 // - A session file, shuttle-session.json: this run's process ID, start time, "last alive" time (updated every 5 minutes), and the
 //   exit reason, written on a clean exit. If the previous session has no exit reason at the next launch, it was killed or crashed,
@@ -16,13 +17,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:localsend_app/util/shared_preferences/shared_preferences_portable.dart';
 import 'package:logging/logging.dart';
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 /// Only these loggers are written to the file (they contain no file names, device names, etc.).
-const diagnosticsLoggers = {'Update', 'Lifecycle'};
+const diagnosticsLoggers = {'Update', 'Lifecycle', 'SmPopup'};
 
 /// How often the "last alive" time is updated.
 const diagnosticsAliveInterval = Duration(minutes: 5);
@@ -31,7 +34,7 @@ const _maxLogBytes = 512 * 1024;
 
 final _logger = Logger('Lifecycle');
 
-File? _logFile;
+LineWriter? _log;
 File? _sessionFile;
 Map<String, dynamic>? _session;
 Timer? _aliveTimer;
@@ -67,7 +70,7 @@ Future<void> startDiagnostics({required String version}) async {
     final dir = diagnosticsDirectory()..createSync(recursive: true);
     final log = File(p.join(dir.path, 'shuttle-diagnostics.log'));
     _rotateIfLarge(log);
-    _logFile = log;
+    _log = LineWriter(log);
     // Switch to the file-writing listener without awaiting in between, so no record is missed
     final early = _earlySub;
     _earlySub = null;
@@ -104,6 +107,7 @@ void markCleanExit(String reason) {
     s['lastAlive'] = DateTime.now().toIso8601String();
     _writeSession();
     _append('[Lifecycle] exit reason=$reason');
+    _log?.finish();
   } catch (_) {}
 }
 
@@ -155,12 +159,48 @@ void _writeSession() {
 String _format(LogRecord r) => '[${r.loggerName}] ${r.message}${r.error == null ? '' : ' (${r.error})'}';
 
 /// [time]: buffered early records keep the time they were logged.
-void _append(String line, {DateTime? time}) {
-  final f = _logFile;
-  if (f == null) return;
-  try {
-    f.writeAsStringSync('${(time ?? DateTime.now()).toIso8601String()} $line\n', mode: FileMode.append);
-  } catch (_) {}
+void _append(String line, {DateTime? time}) => _log?.add('${(time ?? DateTime.now()).toIso8601String()} $line');
+
+/// Adds lines to the end of a file, in order, without making the caller wait: on a PC short of memory a single write can take seconds, and
+/// the popup coming in just then stood still with it.
+@visibleForTesting
+class LineWriter {
+  LineWriter(this.file);
+
+  final File file;
+  final _unwritten = <String>[];
+  Future<void>? _writing;
+
+  /// Everything added so far is in the file
+  Future<void> get written => _writing ?? Future.value();
+
+  void add(String line) {
+    _unwritten.add('$line\n');
+    _writing ??= _write();
+  }
+
+  Future<void> _write() async {
+    await null; // lines added in one go make one write
+    try {
+      while (_unwritten.isNotEmpty) {
+        final batch = _unwritten.length;
+        await file.writeAsString(_unwritten.join(), mode: FileMode.append);
+        // Not before: what isn't in the file yet when the app quits is left to [finish]
+        _unwritten.removeRange(0, math.min(batch, _unwritten.length));
+      }
+    } catch (_) {
+      _unwritten.clear(); // the disk is full, for example
+    } finally {
+      _writing = null;
+    }
+  }
+
+  /// The app is about to end: what is still on its way is written now. A line may be in the file twice then; none is missing.
+  void finish() {
+    final rest = _unwritten.join();
+    _unwritten.clear();
+    if (rest.isNotEmpty) file.writeAsStringSync(rest, mode: FileMode.append);
+  }
 }
 
 void _rotateIfLarge(File log) {
@@ -176,6 +216,7 @@ void _rotateIfLarge(File log) {
 /// Test-only: stops the timer and the log listeners.
 Future<void> stopDiagnosticsForTest() async {
   _aliveTimer?.cancel();
+  await _log?.written;
   await _logSub?.cancel();
   await _earlySub?.cancel();
   _earlySub = null;
@@ -183,6 +224,6 @@ Future<void> stopDiagnosticsForTest() async {
   _aliveTimer = null;
   _logSub = null;
   _session = null;
-  _logFile = null;
+  _log = null;
   _sessionFile = null;
 }

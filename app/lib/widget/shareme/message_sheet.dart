@@ -9,14 +9,15 @@ import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/paired_devices_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/message_preview.dart';
+import 'package:localsend_app/util/native/shell_open.dart';
 import 'package:localsend_app/widget/shareme/device_avatar.dart';
+import 'package:localsend_app/widget/shareme/notice.dart';
 import 'package:localsend_app/widget/shareme/send_text_sheet.dart' show looksLikeLink;
 import 'package:localsend_app/widget/shareme/sm_sheets.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 /// Bottom sheet for a received text / link.
 ///
@@ -164,7 +165,7 @@ class _SmMessageViewState extends State<SmMessageView> {
     Future<void> open() async {
       if (url == null) return;
       // Hand the URL to the system browser only after the user taps
-      await launchUrl(url, mode: LaunchMode.externalApplication);
+      await openLink(url);
       if (context.mounted) Navigator.of(context).pop();
     }
 
@@ -240,59 +241,39 @@ class _SmMessageViewState extends State<SmMessageView> {
   }
 }
 
-/// Text from my devices is already copied automatically, so only a snack bar shows at the bottom for a few seconds.
+/// Text from my devices is already copied automatically, so only a notice shows at the bottom for a few seconds.
 /// "View" opens the full text; for a URL (http / https only) the button is "Open", and the browser is used only once the user taps it.
 /// [late]: the text waited in the sender's send queue and was not copied automatically; the button copies it then.
 void showReceivedTextSnack({required String alias, required String message, required String senderFingerprint, bool late = false}) {
-  final context = Routerino.context;
-  final messenger = ScaffoldMessenger.maybeOf(context);
-  if (messenger == null) return;
   final isLink = looksLikeLink(message);
-  messenger
-    ..hideCurrentSnackBar()
-    ..showSnackBar(
-      SnackBar(
-        duration: const Duration(seconds: 5),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              late
-                  ? (isLink ? t.shareme.text.snackLateLink(name: alias) : t.shareme.text.snackLateText(name: alias))
-                  : isLink
-                  ? t.shareme.text.snackLink(name: alias)
-                  : t.shareme.text.snackCopied(name: alias),
-              style: ShareMeText.body.copyWith(color: const Color(0xFFF3F3F1), fontWeight: FontWeight.w600),
-            ),
-            Text(
-              messageLabel(message),
-              style: ShareMeText.meta.copyWith(color: const Color(0xFFB5B8BC)),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
-        action: SnackBarAction(
-          label: late ? t.shareme.text.copy : (isLink ? t.shareme.text.snackOpen : t.shareme.text.snackView),
-          onPressed: () async {
-            if (late) {
-              await Clipboard.setData(ClipboardData(text: message));
-              return;
-            }
-            final url = isLink ? Uri.tryParse(message.trim()) : null;
-            if (url != null) {
-              await launchUrl(url, mode: LaunchMode.externalApplication);
-              return;
-            }
-            await showHistoryMessageSheet(
-              Routerino.context,
-              message: message,
-              header: alias,
-              sealFingerprint: senderFingerprint,
-            );
-          },
-        ),
-      ),
-    );
+  showNotice(
+    Routerino.context,
+    late
+        ? (isLink ? t.shareme.text.snackLateLink(name: alias) : t.shareme.text.snackLateText(name: alias))
+        : isLink
+        ? t.shareme.text.snackLink(name: alias)
+        : t.shareme.text.snackCopied(name: alias),
+    note: messageLabel(message),
+    action: late ? t.shareme.text.copy : (isLink ? t.shareme.text.snackOpen : t.shareme.text.snackView),
+    onAction: () async {
+      if (late) {
+        await Clipboard.setData(ClipboardData(text: message));
+        return;
+      }
+      final url = isLink ? Uri.tryParse(message.trim()) : null;
+      if (url != null) {
+        await openLink(url);
+        return;
+      }
+      await showHistoryMessageSheet(
+        Routerino.context,
+        message: message,
+        header: alias,
+        sealFingerprint: senderFingerprint,
+      );
+    },
+    // A link opens the browser: only with its button
+    tapAnywhere: !late && !isLink,
+    duration: Duration(seconds: late ? 8 : 6),
+  );
 }

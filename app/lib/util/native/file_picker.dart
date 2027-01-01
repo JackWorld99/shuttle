@@ -11,6 +11,7 @@ import 'package:localsend_app/model/cross_file.dart';
 import 'package:localsend_app/pages/apk_picker_page.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
+import 'package:localsend_app/provider/selection/shareme_handed_files.dart';
 import 'package:localsend_app/util/determine_image_type.dart';
 import 'package:localsend_app/util/image_converter.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
@@ -21,6 +22,7 @@ import 'package:localsend_app/util/ui/asset_picker_translated_text_delegate.dart
 import 'package:localsend_app/widget/dialogs/loading_dialog.dart';
 import 'package:localsend_app/widget/dialogs/message_input_dialog.dart';
 import 'package:localsend_app/widget/dialogs/no_permission_dialog.dart';
+import 'package:localsend_app/widget/shareme/notice.dart';
 import 'package:localsend_isolates/model/file_type.dart';
 import 'package:localsend_isolates/util/file_path_helper.dart';
 import 'package:localsend_isolates/util/sleep.dart';
@@ -335,6 +337,14 @@ Future<void> _pickClipboard(BuildContext context, Ref ref) async {
     return;
   }
 
+  // Shuttle: files copied on the PC go out as they are, folders too. Next to a copied picture many programs (this one as well) also put it
+  // there as a bitmap, which would go out as another file with another name.
+  if (checkPlatform([TargetPlatform.windows])) {
+    final before = ref.read(selectedSendingFilesProvider);
+    await addFilesAndFolders(ref.redux(selectedSendingFilesProvider), [for (final path in await Pasteboard.files()) XFile(path)]);
+    if (ref.read(selectedSendingFilesProvider) != before) return;
+  }
+
   final image = await Pasteboard.image;
   if (image != null) {
     // Adding temporary variable because Dart analyzer somehow doesn't properly downcast Uint8List? to Uint8List
@@ -400,11 +410,7 @@ Future<void> _pickClipboard(BuildContext context, Ref ref) async {
     return;
   }
 
-  ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(
-      content: Text(t.general.noItemInClipboard),
-    ),
-  );
+  showNotice(context, t.general.noItemInClipboard);
 }
 
 Future<void> _pickApp(BuildContext context) async {

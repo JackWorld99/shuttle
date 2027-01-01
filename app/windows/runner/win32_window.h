@@ -28,6 +28,13 @@ class Win32Window {
   Win32Window();
   virtual ~Win32Window();
 
+  // Shuttle: call this before |Create| if the window stays hidden at first
+  // (started into the tray). Windows makes a window the active one as soon as
+  // its content gets the focus, even if it can't be seen, and lets a program
+  // that has just been started come to the front with it: whatever the user is
+  // typing would go nowhere.
+  void SetStartsHidden(bool starts_hidden);
+
   // Creates a win32 window with |title| that is positioned and sized using
   // |origin| and |size|. New windows are created on the default monitor. Window
   // sizes are specified to the OS in physical pixels, hence to ensure a
@@ -91,6 +98,7 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+  bool starts_hidden_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

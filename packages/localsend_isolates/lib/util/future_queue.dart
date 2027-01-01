@@ -22,6 +22,14 @@ class FutureQueue {
     }
   }
 
+  /// Shuttle: completes once every action added so far has finished.
+  Future<void> get done {
+    if (!_draining) return Future.value();
+    final completer = Completer<void>();
+    add(() async => completer.complete());
+    return completer.future;
+  }
+
   /// Drops all actions that have not started yet. A running action is not interrupted.
   void clear() {
     _queue.clear();

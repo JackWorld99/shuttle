@@ -323,10 +323,6 @@ class _PathPainter extends CustomPainter {
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, dark ? 6 : 4),
     );
     canvas.drawPath(done, _pen(stroke)..shader = shader);
-    canvas.drawPath(
-      done.shift(Offset(0, -stroke * 0.2)),
-      _pen(stroke * 0.28)..color = Colors.white.withValues(alpha: 0.4 * solidity),
-    );
     // The light that carries the files, breathing gently
     if (phase == ScenePhase.moving) {
       final breath = 0.5 + 0.5 * math.sin(loop.value * 2 * math.pi);

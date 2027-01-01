@@ -71,6 +71,7 @@ const _lastSendTarget = 'shareme_last_send_target'; // Shuttle: last send target
 const _aliasFromDeviceName = 'shareme_alias_from_device_name_v2'; // Shuttle: random alias / model code replaced by the device name (once)
 const _knownDeviceTypes = 'shareme_known_device_types'; // Shuttle: whether seen devices are PCs or phones (fingerprint → type), for avatars
 const _autoUpdate = 'shareme_auto_update'; // Shuttle: automatic update checks
+const _autoCopy = 'shareme_auto_copy'; // Shuttle, PC: what my own devices send is copied right away
 
 // Favorites
 const _favorites = 'ls_favorites';
@@ -721,6 +722,13 @@ class PersistenceService {
 
   Future<void> setAutoUpdate(bool enabled) async {
     await _prefs.setBool(_autoUpdate, enabled);
+  }
+
+  /// Shuttle, PC: copy what my own devices send (on by default)
+  bool getAutoCopy() => _prefs.getBool(_autoCopy) ?? true;
+
+  Future<void> setAutoCopy(bool enabled) async {
+    await _prefs.setBool(_autoCopy, enabled);
   }
 
   Future<void> clear() async {

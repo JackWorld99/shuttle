@@ -1,16 +1,28 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:localsend_app/config/shareme_theme.dart';
+import 'package:localsend_app/config/theme.dart';
+import 'package:localsend_app/gen/strings.g.dart';
+import 'package:localsend_app/widget/shareme/arrival/arrival.dart';
+import 'package:localsend_app/widget/shareme/arrival/arrival_views.dart';
+import 'package:localsend_app/widget/shareme/photo/glass.dart';
+import 'package:localsend_isolates/model/device.dart';
+import 'package:localsend_isolates/model/file_type.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 /// Windows draws with Skia (windows/runner/main.cpp), which compiles a GPU program the first time a kind of drawing is needed: 40 to
-/// 55 ms for a rounded rectangle, enough to show as a hitch when a page or a dialog opens for the first time.
+/// 55 ms for a rounded rectangle, enough to show as a hitch when a page or a dialog opens for the first time. The first text in a font and
+/// the first photo take their time as well.
 ///
-/// This draws those kinds once, a few per frame, shortly after the window appears. It sits beneath the opaque backdrop ([SmAmbient]), so
-/// nothing of it can be seen. It has to be part of real frames: Flutter's own ShaderWarmUp draws into an image, whose programs are
-/// different ones (measured with tools/test/live/trace.dart).
+/// This draws those kinds once, a few per frame, shortly after the start. It sits beneath the opaque backdrop ([SmAmbient]), so nothing of
+/// it can be seen. It has to be part of real frames: Flutter's own ShaderWarmUp draws into an image, whose programs are different ones
+/// (measured with tools/test/live/trace.dart).
+///
+/// It does so in the tray too, where Shuttle is from the start of the computer until something arrives: the popup is the first thing that
+/// is seen then, and has to be there at once.
 class SmWarmUp extends StatefulWidget {
   const SmWarmUp({super.key});
 
@@ -33,30 +45,35 @@ class _SmWarmUpState extends State<SmWarmUp> {
   }
 
   Future<void> _start() async {
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    for (var i = 0; i < 16; i++) {
-      canvas.drawRect(Rect.fromLTWH((i % 4) * 16, (i ~/ 4) * 16, 16, 16), Paint()..color = Color(0xFF000000 | i * 0x0F1A2B));
-    }
-    final picture = recorder.endRecording();
-    final image = await picture.toImage(64, 64);
-    picture.dispose();
+    // Large enough for the popup to show it as a photo
+    const width = 480, height = 360;
+    final loaded = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      Uint8List(width * height * 4)..fillRange(0, width * height * 4, 0xFF),
+      width,
+      height,
+      ui.PixelFormat.rgba8888,
+      loaded.complete,
+    );
+    final image = await loaded.future;
     if (!mounted) return image.dispose();
     _image = image;
     _next();
   }
 
-  /// The next step only follows once this one was really painted (no frames are drawn while the window is hidden)
+  /// The next step only follows once this one was really painted. Flutter doesn't paint a hidden window by itself, so each frame is asked
+  /// for.
   void _next() {
     if (!mounted) return;
     setState(() => _step++);
-    if (_step >= _drawings.length) {
+    if (_step >= _drawings.length + _popup.length) {
       _done = true;
       _image?.dispose();
       _image = null;
-      return;
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _timer = Timer(_pause, _next));
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) => _timer = Timer(_pause, _next));
+    WidgetsBinding.instance.scheduleForcedFrame();
   }
 
   @override
@@ -69,12 +86,66 @@ class _SmWarmUpState extends State<SmWarmUp> {
   @override
   Widget build(BuildContext context) {
     final image = _image;
-    if (_step < 0 || _step >= _drawings.length || image == null) return const SizedBox.shrink();
+    if (_step < 0 || image == null) return const SizedBox.shrink();
+    if (_step >= _drawings.length) return Align(alignment: Alignment.topLeft, child: _popup[_step - _drawings.length](context, image));
     return CustomPaint(
       size: Size.infinite,
       painter: _Painter(_step, _Kit(context.sm, image, dark: Theme.of(context).brightness == Brightness.dark)),
     );
   }
+}
+
+/// The popup for what arrives. One per frame, after [_drawings]
+final _popup = <Widget Function(BuildContext context, ui.Image photo)>[
+  for (final entrance in const [0.7, 1.0])
+    (_, photo) => _arrival(
+      PictureArrival(pictures: [ArrivedPicture(photo)], count: 1, note: ArrivalNote(t.shareme.arrive.copied), from: DeviceType.mobile),
+      entrance: entrance,
+    ),
+  (_, photo) => _arrival(
+    PictureArrival(
+      pictures: List.filled(PictureArrival.strips, ArrivedPicture(photo)),
+      count: 5,
+      pace: const ArrivalPace(part: 0.4, left: Duration(seconds: 5)),
+      from: DeviceType.mobile,
+    ),
+  ),
+  // The blur of glass grows while it appears, and Skia has a program for each of these widths (in pixels). Wider ones are scaled down first
+  for (final width in const [0.2, 0.5, 0.9, 1.7, 3.0])
+    (context, photo) => Stack(
+      children: [
+        RawImage(image: photo),
+        Positioned(
+          left: 40,
+          top: 40,
+          child: Glass(
+            radius: 14,
+            strength: width / Glass.blur / MediaQuery.devicePixelRatioOf(context),
+            child: const SizedBox(width: 120, height: 42),
+          ),
+        ),
+      ],
+    ),
+  // Windows looks through all its fonts for what isn't in the first one
+  (_, _) => _arrival(const TextArrival(text: 'Shuttle 快递到了 😀 123', from: DeviceType.mobile)),
+  (_, _) => _arrival(TextArrival(text: 'https://localsend.org/', link: Uri.parse('https://localsend.org/'), from: DeviceType.mobile)),
+  (_, _) => _arrival(
+    const FileArrival(name: 'a.pdf', type: FileType.pdf, count: 1, size: 1, pace: ArrivalPace(part: 0.4), from: DeviceType.mobile),
+  ),
+];
+
+Widget _arrival(Arrival arrival, {double entrance = 1}) {
+  void nothing() {}
+  return SizedBox.fromSize(
+    // Each one from the beginning, not animated from the one before
+    key: UniqueKey(),
+    size: arrivalSize(arrival, textScaler: TextScaler.noScaling, sansFamily: systemSansFamily()),
+    child: ArrivalView(
+      arrival: arrival,
+      entrance: AlwaysStoppedAnimation(entrance),
+      actions: ArrivalActions(onOpen: nothing, onCopy: nothing, onCancel: nothing, onClose: nothing),
+    ),
+  );
 }
 
 class _Painter extends CustomPainter {
@@ -267,7 +338,6 @@ final _drawings = <void Function(Canvas canvas, _Kit k)>[
       BoxDecoration(
         gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: k.c.buttonGradient),
         borderRadius: BorderRadius.circular(ShareMeSize.radiusButton),
-        boxShadow: [BoxShadow(color: ShareMeGradients.glow.withValues(alpha: 0.3), blurRadius: 18, spreadRadius: -6, offset: const Offset(0, 8))],
       ),
     );
     k.decorated(

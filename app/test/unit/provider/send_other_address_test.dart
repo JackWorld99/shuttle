@@ -11,11 +11,13 @@ import 'package:localsend_app/model/persistence/favorite_device.dart';
 import 'package:localsend_app/model/persistence/paired_record.dart';
 import 'package:localsend_app/model/send_mode.dart';
 import 'package:localsend_app/model/state/network_state.dart';
+import 'package:localsend_app/model/state/send/send_session_state.dart';
 import 'package:localsend_app/model/state/settings_state.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/http_provider.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
+import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/network/shareme_reconnect_wake.dart';
 import 'package:localsend_app/provider/network/shareme_send_resume.dart';
@@ -119,11 +121,19 @@ class _Peer extends Fake implements RsHttpClient {
   /// How long its user takes to accept
   final Duration deciding;
 
+  /// How long it takes until asking at one of its other addresses comes to nothing
+  final Duration silence;
+
   /// The addresses the send request went to, and the ones it was asked at whether it is there
   final requests = <String>[];
   final asked = <String>[];
 
-  _Peer({required this.open, this.connectTimeout = const Duration(seconds: 10), this.deciding = Duration.zero});
+  _Peer({
+    required this.open,
+    this.connectTimeout = const Duration(seconds: 10),
+    this.deciding = Duration.zero,
+    this.silence = Duration.zero,
+  });
 
   @override
   Future<ResultWithPublicKeyRegisterResponseDto> register({
@@ -133,7 +143,10 @@ class _Peer extends Fake implements RsHttpClient {
     required RegisterDto payload,
   }) async {
     asked.add(ip);
-    if (!open.contains(ip)) throw const RsHttpClientError.reqwest(_timedOut);
+    if (!open.contains(ip)) {
+      await Future<void>.delayed(silence);
+      throw const RsHttpClientError.reqwest(_timedOut);
+    }
     return const ResultWithPublicKeyRegisterResponseDto(
       body: RegisterResponseDto(alias: 'Office PC', version: '2.1', deviceModel: null, token: 'target', hasWebInterface: false),
     );
@@ -190,9 +203,16 @@ void main() {
 
   tearDownAll(() => debugDefaultTargetPlatformOverride = null);
 
-  final normal = lookElsewhereAfter;
-  setUp(() => lookElsewhereAfter = const Duration(milliseconds: 100));
-  tearDown(() => lookElsewhereAfter = normal);
+  final normal = (lookElsewhereAfter, lookTimeout, noAnswerAfter);
+  setUp(() {
+    lookElsewhereAfter = lookTimeout = const Duration(milliseconds: 100);
+    noAnswerAfter = const Duration(milliseconds: 600);
+  });
+  tearDown(() {
+    lookElsewhereAfter = normal.$1;
+    lookTimeout = normal.$2;
+    noAnswerAfter = normal.$3;
+  });
 
   RefenaContainer container(_Peer peer, {bool mine = true}) {
     final persistence = MockPersistenceService();
@@ -226,7 +246,7 @@ void main() {
   }
 
   /// Sends a photo to the device at its LAN address (where the list has it) and returns how it ended
-  Future<SessionStatus?> send(RefenaContainer ref, {bool remote = true}) async {
+  Future<SendSessionState?> sendAndTell(RefenaContainer ref, {bool remote = true}) async {
     final sender = ref.notifier(sendProvider)..trackResult('s1');
     await sender.startSession(
       target: _device(_lan),
@@ -249,8 +269,10 @@ void main() {
       askPin: false,
       remote: remote,
     );
-    return sender.takeResult('s1')?.state.status;
+    return sender.takeResult('s1')?.state;
   }
+
+  Future<SessionStatus?> send(RefenaContainer ref, {bool remote = true}) async => (await sendAndTell(ref, remote: remote))?.status;
 
   List<String?> uploadedTo() => [for (final a in observer.dispatchedActions.whereType<IsolateHttpUploadFilesAction>()) a.device.ip];
   List<String?> listedAt() => [for (final a in observer.dispatchedActions.whereType<IsolateDiscoveryAddDeviceAction>()) a.device.ip];
@@ -317,6 +339,42 @@ void main() {
     expect(await send(ref), SessionStatus.finishedWithErrors);
     expect(peer.requests, [_lan]);
     expect(peer.asked, contains(_tailscale));
+  });
+
+  test('it was just switched off: over within seconds, and the list has it as offline', () async {
+    final peer = _Peer(open: {});
+    final ref = container(peer);
+    final started = Stopwatch()..start();
+
+    final ended = await sendAndTell(ref);
+
+    expect(ended?.status, SessionStatus.finishedWithErrors);
+    expect(ended?.unanswered, true);
+    expect(ended?.errorMessage, isNot(contains('canceled')), reason: 'nobody canceled it');
+    expect(started.elapsed, lessThan(const Duration(seconds: 5)), reason: 'without waiting the 10 s until the connection fails');
+    expect(peer.requests, [_lan]);
+    expect(peer.asked.where((ip) => ip == _lan).length, greaterThan(1), reason: 'asked more than once before giving up');
+    expect([for (final a in observer.dispatchedActions.whereType<RemoveUnreachableDeviceAction>()) a.fingerprint], ['target']);
+  });
+
+  test('only while its user is asked, it says that it waits for the user', () async {
+    // Nobody at the other address, which only shows after a while: no reason to wait for that
+    final peer = _Peer(open: {_lan}, deciding: const Duration(milliseconds: 500), silence: const Duration(milliseconds: 400));
+    final ref = container(peer);
+    final sending = sendAndTell(ref);
+    bool? deciding() => ref.read(sendProvider)['s1']?.deciding;
+
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(deciding(), false, reason: 'not known yet');
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(deciding(), true);
+    expect((await sending)?.status, SessionStatus.finished);
+  });
+
+  test('its user takes longer than a device that is not there gets: it goes on waiting', () async {
+    final peer = _Peer(open: {_lan}, deciding: const Duration(milliseconds: 1200));
+    expect(await send(container(peer)), SessionStatus.finished);
+    expect(peer.requests, [_lan]);
   });
 
   test('canceled while it is looked for: nothing is sent', () async {

@@ -20,11 +20,17 @@ class FilmFrame {
   final String? path;
   final bool isMessage;
 
-  /// Saved to the system gallery: the temp file is already deleted and [path] is null, so the thumbnail is found by file name.
+  /// Saved to the system gallery: the temp file is already deleted and [path] is null. Without a [galleryUri], the thumbnail is found by
+  /// file name.
   final bool inGallery;
 
-  /// Gallery asset ID of a sent photo / video on this device (history page); when set, the system thumbnail is used directly.
-  final String? assetId;
+  /// Received into the gallery: its entry there
+  final String? galleryUri;
+
+  final String? _assetId;
+
+  /// Gallery asset ID of a photo / video on this device; when set, the system thumbnail is used directly.
+  String? get assetId => _assetId ?? galleryAssetId(galleryUri);
 
   /// A thumbnail already in memory (some sent files)
   final Uint8List? bytes;
@@ -35,9 +41,26 @@ class FilmFrame {
     required this.path,
     this.isMessage = false,
     this.inGallery = false,
-    this.assetId,
+    this.galleryUri,
+    String? assetId,
     this.bytes,
-  });
+  }) : _assetId = assetId;
+}
+
+/// The asset ID in a content URI of the gallery
+String? galleryAssetId(String? uri) => uri?.substring(uri.lastIndexOf('/') + 1);
+
+/// What a batch consists of, in a few words: "3 photos", "2 files", or the name of the only file
+String framesTitle(List<FilmFrame> frames) {
+  bool isMedia(FilmFrame f) => f.fileType == FileType.image || f.fileType == FileType.video;
+  final h = t.shareme.history;
+  final n = frames.length;
+  if (frames.every((f) => f.fileType == FileType.image)) return h.photoCount(n: n);
+  if (frames.every((f) => f.fileType == FileType.video)) return h.videoCount(n: n);
+  if (n == 1) return frames.first.fileName;
+  if (frames.every(isMedia)) return h.mediaCount(n: n);
+  if (!frames.any(isMedia)) return h.fileCount(n: n);
+  return h.itemCount(n: n);
 }
 
 /// One batch of received / sent items (formerly a "film strip"; now a white card + rounded thumbnails + a caption + an "Original" chip).
@@ -300,7 +323,8 @@ class _FadeOverState extends State<_FadeOver> {
 ///
 /// LocalSend saves to the gallery via a temp file that is deleted once handed to Gal, so the record has no path (file_saver.dart),
 /// and Gal returns no gallery asset ID either; the only option is a lookup by file name, taking the most recently added match.
-/// Without gallery permission, or if nothing is found, the type icon is shown. Results are cached by file name.
+/// Without gallery permission, or if nothing is found, the type icon is shown. Pictures are cached by file name; one that wasn't found is
+/// looked for again after [_missedFor]: it may only just have arrived, or the permission may have been missing.
 class _GalleryThumb extends StatefulWidget {
   final FilmFrame frame;
   final Widget fallback;
@@ -314,18 +338,18 @@ class _GalleryThumb extends StatefulWidget {
 }
 
 class _GalleryThumbState extends State<_GalleryThumb> {
-  static final _cache = <String, Uint8List?>{};
+  static final _cache = <String, Uint8List>{};
+  static final _missed = <String, DateTime>{};
+  static const _missedFor = Duration(seconds: 30);
   Uint8List? _data;
 
   @override
   void initState() {
     super.initState();
     final key = '${widget.frame.assetId ?? widget.frame.fileName}@${widget.pixels}';
-    if (_cache.containsKey(key)) {
-      _data = _cache[key];
-    } else {
-      unawaited(_load(key));
-    }
+    _data = _cache[key];
+    final missed = _missed[key];
+    if (_data == null && (missed == null || DateTime.now().difference(missed) > _missedFor)) unawaited(_load(key));
   }
 
   Future<void> _load(String key) async {
@@ -350,6 +374,10 @@ class _GalleryThumbState extends State<_GalleryThumb> {
       }
     } catch (_) {
       data = null;
+    }
+    if (data == null) {
+      _missed[key] = DateTime.now();
+      return;
     }
     _cache[key] = data;
     if (mounted) setState(() => _data = data);

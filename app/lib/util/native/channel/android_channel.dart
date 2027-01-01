@@ -83,9 +83,22 @@ Future<void> flushPendingShareIntentsAndroid() async {
   }
 }
 
-Future<void> openGallery() async {
+/// Shuttle: the small picture Android keeps of a photo or video of the gallery (an encoded image). Null where there is none, and before
+/// Android 10.
+Future<Uint8List?> getSystemThumbnailAndroid({required String id, required bool isVideo}) async {
+  return await _methodChannel.invokeMethod<Uint8List>('getSystemThumbnail', {'id': id, 'isVideo': isVideo});
+}
+
+/// Shuttle: the upper end of a very tall photo of the gallery (an encoded image), at least [width] pixels wide and of the shape [ratio]
+/// (width by height). Null where the system can't read a part of it.
+Future<Uint8List?> getPictureTopAndroid({required String id, required int width, required double ratio}) async {
+  return await _methodChannel.invokeMethod<Uint8List>('getPictureTop', {'id': id, 'width': width, 'ratio': ratio});
+}
+
+/// Shuttle: with [uri], this very photo or video in it (the gallery as a whole if it was deleted since).
+Future<void> openGallery({String? uri}) async {
   _logger.info('Opening gallery');
-  await _methodChannel.invokeMethod('openGallery');
+  await _methodChannel.invokeMethod('openGallery', {'uri': uri});
 }
 
 // Shuttle: the "Background receiving" group on the settings page

@@ -7,7 +7,7 @@ import 'package:localsend_app/util/coalesced_save.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/native/tray_helper.dart';
 import 'package:localsend_app/util/shareme_diagnostics.dart';
-import 'package:localsend_app/widget/shareme/receive_popup.dart';
+import 'package:localsend_app/widget/shareme/popup_window.dart';
 import 'package:routerino/routerino.dart';
 import 'package:tray_manager/tray_manager.dart';
 
@@ -59,8 +59,9 @@ class _TrayWatcherState extends State<TrayWatcher> with TrayListener {
     final entry = TrayEntry.values.firstWhereOrNull((e) => e.name == menuItem.key);
     switch (entry) {
       case TrayEntry.sendClipboard:
-        // Don't disturb a receive running in the bottom-right popup
-        if (SmPopupWindow.active) break;
+        // Don't disturb a receive running in the bottom-right popup; one that only shows what has arrived makes way
+        if (SmPopupWindow.needed) break;
+        await SmPopupWindow.makeWay();
         await showFromTray(); // show the window so "Sent to…" or "Send to" is visible
         // Routerino.context is the global navigator context (LocalSend uses it the same way elsewhere)
         // ignore: use_build_context_synchronously

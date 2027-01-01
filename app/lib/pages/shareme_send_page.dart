@@ -21,6 +21,7 @@ import 'package:localsend_app/provider/send_queue_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/message_preview.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/util/native/stay_awake.dart';
 import 'package:localsend_app/util/shareme_format.dart';
 import 'package:localsend_app/util/shareme_own_page.dart';
 import 'package:localsend_app/util/shareme_pairing/pair_crypto.dart' show isTailscaleIp;
@@ -42,7 +43,6 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:refena_flutter/addons.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// Shuttle: the send page. One page covers every state of a send:
 /// waiting for acceptance → transferring → delivered (stamped) / partly failed / declined or canceled.
@@ -185,10 +185,6 @@ class _SmSendPageState extends State<SmSendPage> with Refena {
       ),
   ];
 
-  // Android stays alive through a foreground service; other platforms use a wakelock to keep the screen on (as in
-  // LocalSend's ProgressPage)
-  bool get _useWakelock => checkPlatformIsNot([TargetPlatform.android]);
-
   /// (time, bytes sent) samples from the last 3 s, used for the live speed (the design shows the current speed, not the
   /// overall average)
   final _samples = <(int, int)>[];
@@ -224,11 +220,7 @@ class _SmSendPageState extends State<SmSendPage> with Refena {
       _sample();
       setState(() {});
     });
-    if (_useWakelock) {
-      try {
-        unawaited(WakelockPlus.enable());
-      } catch (_) {}
-    }
+    StayAwake.begin();
   }
 
   @override
@@ -242,18 +234,14 @@ class _SmSendPageState extends State<SmSendPage> with Refena {
     _tick?.cancel();
     _autoBack?.cancel();
     _autoRetry?.cancel();
-    if (_useWakelock) {
-      try {
-        unawaited(WakelockPlus.disable());
-      } catch (_) {}
-    }
+    StayAwake.end();
     super.dispose();
   }
 
   /// "Stop sending?" is open
   bool _asking = false;
 
-  void _close() => closeOwnPage(context, () => context.global.dispatch(NavigateAction.popUntilRoot()), ownSheet: _asking);
+  void _close() => closeOwnPage(context, close: () => context.global.dispatch(NavigateAction.popUntilRoot()), ownSheet: _asking);
 
   /// Cleanup when the page is closed by the back gesture / back button.
   void _onLeave(SendSessionState? session) {
@@ -354,6 +342,7 @@ class _SmSendPageState extends State<SmSendPage> with Refena {
         if (didPop) _onLeave(ref.read(sendProvider)[widget.sessionId]);
       },
       child: SmScaffold(
+        noticeBottom: BottomActions.noticeBottom,
         body: SafeArea(
           child: Column(
             children: [
@@ -560,7 +549,7 @@ class _Stage extends StatelessWidget {
       key: ValueKey('waiting-$preparing'),
       title: preparing
           ? t.shareme.send.preparing(curr: session.hashedFileCount, n: session.files.length)
-          : isMine
+          : isMine && !session.deciding
           ? t.shareme.send.connecting
           : t.shareme.send.waitingTitle(name: session.target.alias),
       children: [_summary(), ..._notEncrypted()],

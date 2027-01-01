@@ -36,7 +36,10 @@ import 'package:localsend_app/util/native/win_window.dart';
 import 'package:localsend_app/util/shareme_file_safety.dart';
 import 'package:localsend_app/util/shareme_resume.dart';
 import 'package:localsend_app/util/shareme_sender_identity.dart';
+import 'package:localsend_app/widget/shareme/arrival/arrivals.dart';
+import 'package:localsend_app/widget/shareme/film_strip.dart';
 import 'package:localsend_app/widget/shareme/message_sheet.dart';
+import 'package:localsend_app/widget/shareme/popup_window.dart';
 import 'package:localsend_app/widget/shareme/quick_saved_notice.dart';
 import 'package:localsend_app/widget/shareme/receive_popup.dart';
 import 'package:localsend_app/widget/shareme/sm_sheets.dart';
@@ -59,6 +62,9 @@ final _logger = Logger('ReceiveController');
 
 /// Shuttle: how long after its last activity an accepted request can be continued without asking again.
 const _continuationWindow = Duration(minutes: 30);
+
+/// Shuttle: what is accepted by itself and takes longer than this shows a page with its progress.
+const _worthAPage = Duration(seconds: 1);
 
 /// Shuttle: a request the user (or quick save) accepted, remembered so that its continuation after a lost connection
 /// is accepted the same way without asking again.
@@ -232,19 +238,25 @@ class ReceiveController {
     }
 
     if (quickSave) {
-      // Shuttle desktop: while the main window is in the tray / minimized, progress and completion show in the small bottom-right popup
-      if (await SmPopupWindow.shouldUse()) {
-        await SmPopupWindow.open(null);
+      if (checkPlatformIsDesktop() && isVerifiedMineDevice(server.ref, senderFingerprint)) {
+        // Shuttle desktop: what my own devices send shows itself once it is there, or how far it is if that takes longer (arrivals.dart)
+        SmArrivals.begin(server.ref, sessionId);
+      } else if (await SmPopupWindow.shouldUse()) {
+        // Shuttle desktop: while the main window is in the tray / minimized, progress and completion show in the small bottom-right popup
+        await SmReceivePopupPage.open(null);
       } else {
-        // Push before accepting: the permission request in [acceptFileRequest] may block for a while.
-        openQuietly(
-          // ignore: use_build_context_synchronously, discarded_futures
-          () => Routerino.context.push(
-            // Shuttle: receive progress uses Shuttle's own page (SmReceiveProgressPage)
-            () => SmReceiveProgressPage(sessionId: sessionId),
-            transition: RouterinoTransition.fade(),
-          ),
-        );
+        // Shuttle: receive progress uses Shuttle's own page (SmReceiveProgressPage). Not for a photo that is there before a page could
+        // even fade in: it would only flash up.
+        Timer(_worthAPage, () {
+          if (server.getStateOrNull()?.session?.sessionId != sessionId) return;
+          openQuietly(
+            // ignore: use_build_context_synchronously, discarded_futures
+            () => Routerino.context.push(
+              () => SmReceiveProgressPage(sessionId: sessionId),
+              transition: RouterinoTransition.fade(),
+            ),
+          );
+        });
       }
 
       // accept all files
@@ -254,11 +266,14 @@ class ReceiveController {
       return;
     }
 
+    // Shuttle desktop: a text from my own devices shows itself like their files do (below); nothing has to come to the front for it
+    final isMyText = server.getState().session?.message != null && checkPlatformIsDesktop() && isVerifiedMineDevice(server.ref, senderFingerprint);
     // Shuttle desktop: while the main window is in the tray / minimized, file requests use the small bottom-right popup instead
-    // of bringing up the whole main window and stealing focus. Text and links work as before (main window + bottom sheet).
-    if (server.getState().session?.message != null) await SmPopupWindow.makeWay(); // a text needs the normal window
+    // of bringing up the whole main window and stealing focus. Text and links of others open the main window and a sheet.
+    if (server.getState().session?.message != null && !isMyText) await SmPopupWindow.makeWay(); // they need the normal window
     final usePopup = server.getState().session?.message == null && await SmPopupWindow.shouldUse();
     if (!usePopup &&
+        !isMyText &&
         checkPlatformHasTray() &&
         (await windowManager.isMinimized() || !(await windowManager.isVisible()) || !(await windowManager.isFocused()))) {
       await showFromTray();
@@ -339,7 +354,7 @@ class ReceiveController {
 
     // ignore: use_build_context_synchronously, unawaited_futures
     if (message == null && usePopup) {
-      await SmPopupWindow.open(receiveProvider);
+      await SmReceivePopupPage.open(receiveProvider);
     } else if (message == null) {
       Routerino.context.push(() => SmReceivePage(receiveProvider)); // ignore: use_build_context_synchronously, unawaited_futures
     } else if (isVerifiedMineDevice(server.ref, senderFingerprint)) {
@@ -352,6 +367,22 @@ class ReceiveController {
       // Shuttle: text that waited in the sender's send queue for a while isn't copied: it would replace whatever was copied in
       // the meantime. The sender puts the time it was queued into the "modified" field (isLateQueuedMessage); ordinary text has none.
       final late = isLateQueuedMessage(files.values.firstOrNull?.metadata?.lastModified, DateTime.now());
+      if (isMyText) {
+        final from = messageSender?.deviceType;
+        server.ref.read(receiveProvider).onAccept();
+        unawaited(
+          SmArrivals.text(
+            server.ref,
+            message: message,
+            from: from,
+            alias: alias,
+            fingerprint: senderFingerprint,
+            batchId: sessionId,
+            late: late,
+          ),
+        );
+        return;
+      }
       if (!late) unawaited(Clipboard.setData(ClipboardData(text: message)));
       server.ref.read(receiveProvider).onAccept();
       showReceivedTextSnack(alias: alias, message: message, senderFingerprint: senderFingerprint, late: late);
@@ -410,6 +441,9 @@ class ReceiveController {
       return;
     }
 
+    // Shuttle desktop: the sender tries failed files again, or goes on after its connection was lost, when the popup has said so already
+    SmArrivals.goesOn(server.ref, event.sessionId);
+
     // begin of actual file transfer
     server.ref.notifier(fileTransferProvider).setStatus(sessionId: event.sessionId, fileId: fileId, status: FileStatus.sending);
     if (receiveState.startTime == null || receiveState.status != SessionStatus.sending) {
@@ -433,6 +467,7 @@ class ReceiveController {
 
     // Shuttle: data is arriving (for the "connection seems lost" hint and the continuation window)
     ReceiveContinuation.touch(event.sessionId);
+    SmArrivals.goesOn(server.ref, event.sessionId);
     final accepted = _lastAccepted;
     if (accepted != null && accepted.sessionId == event.sessionId) {
       accepted.lastActivity = DateTime.now();
@@ -513,17 +548,6 @@ class ReceiveController {
       if (filePath != null && !event.savedToGallery && !fromMyDevice) {
         await markFromInternet(filePath);
       }
-      server.ref.notifier(fileTransferProvider).setStatus(sessionId: event.sessionId, fileId: fileId, status: FileStatus.finished);
-      server.setState(
-        (oldState) => oldState?.copyWith(
-          session: oldState.session?.fileFinished(
-            fileId: fileId,
-            path: filePath,
-            savedToGallery: event.savedToGallery,
-            errorMessage: null,
-          ),
-        ),
-      );
 
       // Track it in history
       server.ref
@@ -545,13 +569,32 @@ class ReceiveController {
               senderFingerprint: receiveState.sender.fingerprint,
               checksumVerified: server.ref.read(settingsProvider).verifyChecksums && receivingFile.file.hash != null,
               batchId: event.sessionId,
+              galleryUri: event.galleryUri,
             ),
           );
+
+      // Shuttle: marking the file took a moment, and the next request may have come in it
+      if (server.getStateOrNull()?.session?.sessionId != event.sessionId) return;
+      server.ref.notifier(fileTransferProvider).setStatus(sessionId: event.sessionId, fileId: fileId, status: FileStatus.finished);
+      server.setState(
+        (oldState) => oldState?.copyWith(
+          session: oldState.session?.fileFinished(
+            fileId: fileId,
+            path: filePath,
+            savedToGallery: event.savedToGallery,
+            galleryUri: event.galleryUri,
+            errorMessage: null,
+          ),
+        ),
+      );
     } else {
       server.ref.notifier(fileTransferProvider).setStatus(sessionId: event.sessionId, fileId: fileId, status: FileStatus.failed);
       // Shuttle: the part that arrived is kept for a continuation; say so instead of the technical error
       final partialSaved = event.partialSaved;
-      if (partialSaved != null) _interruptedSession = event.sessionId;
+      if (partialSaved != null) {
+        _interruptedSession = event.sessionId;
+        SmArrivals.interrupted(event.sessionId);
+      }
       final size = receivingFile.file.size;
       final message = partialSaved != null && size > 0 ? t.shareme.resume.receiveKept(percent: (partialSaved * 100 ~/ size).clamp(1, 99)) : error;
       server.setState(
@@ -604,40 +647,51 @@ class ReceiveController {
       if (quickSaveFromFavorites && isVerifiedMineDevice(server.ref, session.sender.fingerprint)) {
         quickSave = true;
       }
-      if (quickSave) {
+      // Whatever the settings say: a transfer that goes on is accepted without asking
+      if (!hasError && SmArrivals.handles(session.sessionId)) {
+        final arrived = server.getStateOrNull()?.session;
+        if (arrived != null) SmArrivals.finished(arrived);
+        // close the session **after** the response has been sent
+        Future.delayed(Duration.zero, () {
+          closeSession();
+          _logger.info('Closing session');
+        });
+      } else if (quickSave) {
         // Shuttle: while the bottom-right popup is open, hand it the final state before closing the session, so its "done" view
         // can list every file
         if (SmPopupWindow.active) {
           final finalSession = server.getStateOrNull()?.session;
           if (finalSession != null) {
             final transfers = server.ref.read(fileTransferProvider);
-            SmPopupWindow.finalSnapshot = (
+            SmReceivePopupPage.finalSnapshot = (
               finalSession,
               {for (final f in finalSession.files.values) f.file.id: transfers.getStatus(sessionId: finalSession.sessionId, fileId: f.file.id)},
             );
           }
         }
+        final arrived = [
+          for (final f in session.files.values)
+            if (f.savedToGallery || (f.path?.isNotEmpty ?? false))
+              FilmFrame(
+                fileName: f.desiredName ?? f.file.fileName,
+                fileType: f.file.fileType,
+                path: f.path,
+                inGallery: f.savedToGallery,
+                galleryUri: f.galleryUri,
+              ),
+        ];
         // close the session **after** the response has been sent
         Future.delayed(Duration.zero, () {
           closeSession();
           _logger.info('Closing session');
 
-          // Shuttle: while the bottom-right popup is open, it shows "done" and closes itself; leave the pages alone here
+          // Shuttle: while the bottom-right popup is open, it shows "done" and closes itself
           if (SmPopupWindow.active) return;
 
-          // ignore: use_build_context_synchronously, discarded_futures
-          openQuietly(() => Routerino.context.pushRootImmediately(() => const HomePage(initialTab: HomeTab.transfer, appStart: false)));
-
-          // Shuttle: instead of LocalSend's "Open file?" dialog, show a snackbar with one button (see quick_saved_notice.dart)
-          if (filePath != null && filePath.isNotEmpty) {
-            showQuickSavedNotice(
-              senderAlias: session.senderAlias,
-              count: statuses.where((s) => s == FileStatus.finished).length,
-              filePath: filePath,
-              fileType: fileType,
-              savedToGallery: event.savedToGallery,
-            );
-          }
+          // Shuttle: LocalSend goes back to a new home page here. The page of this transfer closes by itself, and everything else stays as
+          // it was: the photos picked on the home screen, a send that is running there, the settings someone was in.
+          // Instead of LocalSend's "Open file?" dialog, show a notice with one button (see quick_saved_notice.dart)
+          if (arrived.isNotEmpty) showQuickSavedNotice(senderAlias: session.senderAlias, files: arrived);
         });
       }
       _logger.info('Received all files.');
@@ -929,6 +983,7 @@ class ReceiveController {
     }
     transfers.removeSession(oldId);
     ReceiveContinuation.link(from: oldId, to: newId);
+    ReceiveContinuation.touch(newId); // the sender is here again
     // Registered before the old one goes, so the service keeping the process alive does not stop in between.
     TransferNotification.start(sessionId: newId, receiving: true);
     TransferNotification.stop(oldId);
@@ -1015,6 +1070,17 @@ class ReceiveController {
     closeSession();
   }
 
+  /// Shuttle: ends a session whose sender is gone, so that others can send again. Unlike [cancelSession] it keeps the parts that came: the
+  /// sender can still go on with them, in a new session.
+  void giveUpSession() {
+    final session = server.getStateOrNull()?.session;
+    if (session == null) return;
+    _logger.info('Giving up ${session.sessionId}, its sender is gone');
+    // fail further uploads
+    server.ref.redux(parentIsolateProvider).dispatch(IsolateHttpServerCancelSessionAction(sessionId: session.sessionId));
+    closeSession();
+  }
+
   /// When "free again" was last announced ([_announceFree])
   DateTime? _lastFreeAnnounce;
 
@@ -1061,7 +1127,8 @@ void _cancelBySender(ServerUtils server) {
   // Shuttle: canceling is not an interruption, the parts received so far go
   unawaited(server.ref.read(resumeStoreProvider).discardSession(receiveSession.sessionId));
 
-  if (receiveSession.status == SessionStatus.waiting) {
+  // Shuttle: what my own devices send has no page of its own on a PC ([SmArrivals] says that it was canceled)
+  if (receiveSession.status == SessionStatus.waiting && !SmArrivals.handles(receiveSession.sessionId)) {
     // received cancel during accept/decline
     // pop just in case if user is in [ReceiveOptionsPage]
     // Shuttle: routerino's popUntil(Type) pops all the way down when the target page isn't found (there is no request page with
@@ -1087,6 +1154,7 @@ extension on ReceiveSessionState {
     required String? path,
     required bool savedToGallery,
     required String? errorMessage,
+    String? galleryUri,
   }) {
     return copyWith(
       files: {...files}
@@ -1095,6 +1163,7 @@ extension on ReceiveSessionState {
           (file) => file.copyWith(
             path: path,
             savedToGallery: savedToGallery,
+            galleryUri: galleryUri,
             errorMessage: errorMessage,
           ),
         ),

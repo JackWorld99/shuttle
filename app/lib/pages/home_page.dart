@@ -11,7 +11,9 @@ import 'package:localsend_app/model/state/network_state.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/shareme_history_page.dart';
 import 'package:localsend_app/pages/shareme_pair_host_page.dart';
+import 'package:localsend_app/pages/shareme_photo_home.dart';
 import 'package:localsend_app/pages/shareme_settings_page.dart';
+import 'package:localsend_app/pages/shareme_wall_home.dart';
 import 'package:localsend_app/pages/tabs/transfer_tab.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
@@ -28,10 +30,9 @@ import 'package:localsend_app/util/native/tray_helper.dart';
 import 'package:localsend_app/util/shareme_pairing/pair_protocol.dart' show PairHost, PairPeerInfo;
 import 'package:localsend_app/widget/responsive_builder.dart';
 import 'package:localsend_app/widget/shareme/ambient.dart';
-import 'package:localsend_app/widget/shareme/desktop_layout.dart';
 import 'package:localsend_app/widget/shareme/motion.dart';
 import 'package:localsend_app/widget/shareme/pair_request_dialog.dart';
-import 'package:localsend_app/widget/shareme/receive_popup.dart';
+import 'package:localsend_app/widget/shareme/popup_window.dart';
 import 'package:localsend_app/widget/shareme/warm_up.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -39,7 +40,8 @@ import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
 import 'package:window_manager/window_manager.dart';
 
-/// Shuttle: the navigation is "Transfer · History · Settings".
+/// Shuttle: phones and PCs have one screen (shareme_photo_home.dart, shareme_wall_home.dart), which opens the history and the settings as
+/// pages. Only televisions have the navigation "Transfer · History · Settings".
 /// The old "Receive" page is gone (receiving always runs in the background); "Send" is merged into the "Transfer" home page.
 enum HomeTab {
   transfer(LucideIcons.arrowLeftRight),
@@ -80,7 +82,8 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> with Refena {
-  bool _dragAndDropIndicator = false;
+  /// The phone's home screen is made of its photos
+  late final _photoHome = hasPhotoHome(ref);
 
   /// Until the first ChangeTabAction below, the controller may still hold the tab an earlier home page was on
   bool _tabReady = false;
@@ -222,154 +225,115 @@ class _HomePageState extends State<HomePage> with Refena {
     await sendClipboard(Routerino.context);
   }
 
+  Future<void> _dropped(DropDoneDetails event) async {
+    final vm = ref.read(homePageControllerProvider);
+    // the drop may contain a mix of files and directories
+    final droppedDirectories = event.files.where((file) => Directory(file.path).existsSync()).toList();
+    final droppedFiles = event.files.where((file) => !Directory(file.path).existsSync()).toList();
+
+    for (final directory in droppedDirectories) {
+      await ref.redux(selectedSendingFilesProvider).dispatchAsync(AddDirectoryAction(directory.path));
+    }
+
+    if (droppedFiles.isNotEmpty) {
+      await ref
+          .redux(selectedSendingFilesProvider)
+          .dispatchAsync(
+            AddFilesAction(
+              files: droppedFiles,
+              converter: CrossFileConverters.convertXFile,
+            ),
+          );
+    }
+    vm.changeTab(HomeTab.transfer);
+    // Shuttle: after the drop, ask right away who to send to
+    if (mounted) await chooseTargetAndSend(context, confirm: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     Translations.of(context); // rebuild on locale change
+    if (_photoHome) {
+      return DropTarget(
+        onDragDone: _dropped,
+        child: const SmAmbient(child: SmPhotoHome()),
+      );
+    }
+    if (checkPlatformIsDesktop()) {
+      return SmAmbient(
+        beneath: checkPlatform([TargetPlatform.windows]) ? const SmWarmUp() : null,
+        child: const SmWallHome(),
+      );
+    }
     final vm = context.watch(homePageControllerProvider);
     final tab = _tabReady ? vm.currentTab : widget.initialTab;
     // Shuttle: a small dot on the "Settings" icon when a new version is downloaded (or waiting to be downloaded)
     final updateDot = context.watch(smUpdateProvider.select((s) => s.hasNewVersion));
 
-    return DropTarget(
-      onDragEntered: (_) {
-        setState(() {
-          _dragAndDropIndicator = true;
-        });
-        // Shuttle desktop: on drag-enter, switch to "Transfer" so its drop zone lights up (instead of LocalSend's full-screen overlay)
-        if (useDesktopLayout(context)) {
-          shareMeDragActive.value = true;
-          vm.changeTab(HomeTab.transfer);
-        }
-      },
-      onDragExited: (_) {
-        setState(() {
-          _dragAndDropIndicator = false;
-        });
-        shareMeDragActive.value = false;
-      },
-      onDragDone: (event) async {
-        // the drop may contain a mix of files and directories
-        final droppedDirectories = event.files.where((file) => Directory(file.path).existsSync()).toList();
-        final droppedFiles = event.files.where((file) => !Directory(file.path).existsSync()).toList();
-
-        for (final directory in droppedDirectories) {
-          await ref.redux(selectedSendingFilesProvider).dispatchAsync(AddDirectoryAction(directory.path));
-        }
-
-        if (droppedFiles.isNotEmpty) {
-          await ref
-              .redux(selectedSendingFilesProvider)
-              .dispatchAsync(
-                AddFilesAction(
-                  files: droppedFiles,
-                  converter: CrossFileConverters.convertXFile,
-                ),
-              );
-        }
-        vm.changeTab(HomeTab.transfer);
-        // Shuttle desktop: after the drop, ask right away who to send to
-        shareMeDragActive.value = false;
-        if (mounted) setState(() => _dragAndDropIndicator = false);
-        if (context.mounted && useDesktopLayout(context)) {
-          await chooseTargetAndSend(context);
-        }
-      },
+    // The ambient backdrop fills the whole screen and shows through the transparent scaffold, navigation bar and navigation rail
+    return SmAmbient(
       child: ResponsiveBuilder(
-        builder: (sizingInformation) {
-          // The ambient backdrop fills the whole screen (phone and desktop) and shows through the transparent scaffold, navigation
-          // bar and navigation rail
-          final scaffold = Scaffold(
-            backgroundColor: Colors.transparent,
-            body: Row(
-              children: [
-                if (!sizingInformation.isMobile)
-                  NavigationRail(
+        builder: (sizingInformation) => Scaffold(
+          backgroundColor: Colors.transparent,
+          body: Row(
+            children: [
+              if (!sizingInformation.isMobile)
+                NavigationRail(
+                  selectedIndex: tab.index,
+                  onDestinationSelected: (index) => vm.changeTab(HomeTab.values[index]),
+                  extended: sizingInformation.isDesktop,
+                  minWidth: 76,
+                  leading: sizingInformation.isDesktop
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 20),
+                          child: Text(
+                            'Shuttle',
+                            style: ShareMeText.brand.copyWith(color: context.sm.ink),
+                            textAlign: TextAlign.center,
+                          ),
+                        )
+                      : null,
+                  destinations: HomeTab.values.map((tab) {
+                    return NavigationRailDestination(
+                      icon: _TabIcon(tab: tab, dot: updateDot),
+                      label: Text(tab.label),
+                    );
+                  }).toList(),
+                ),
+              Expanded(
+                child: SafeArea(
+                  left: sizingInformation.isMobile,
+                  child: SmTabSwitcher(
+                    index: tab.index,
+                    children: const [
+                      TransferTab(),
+                      SmHistoryPage(), // Shuttle: history page
+                      SmSettingsPage(), // Shuttle: settings page
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          // The navigation bar shares the page background, separated by a thin line along its top
+          bottomNavigationBar: sizingInformation.isMobile
+              ? DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border(top: BorderSide(color: context.sm.line)),
+                  ),
+                  child: NavigationBar(
                     selectedIndex: tab.index,
                     onDestinationSelected: (index) => vm.changeTab(HomeTab.values[index]),
-                    // Shuttle desktop: 76-wide navigation rail with labels under the icons (rail 76 | device column 300 | content)
-                    extended: sizingInformation.isDesktop && !useDesktopLayout(context),
-                    labelType: useDesktopLayout(context) ? NavigationRailLabelType.all : null,
-                    minWidth: 76,
-                    leading: sizingInformation.isDesktop && !useDesktopLayout(context)
-                        ? Column(
-                            children: [
-                              const SizedBox(height: 20),
-                              Text(
-                                'Shuttle',
-                                style: ShareMeText.brand.copyWith(color: context.sm.ink),
-                                textAlign: TextAlign.center,
-                              ),
-                              const SizedBox(height: 20),
-                            ],
-                          )
-                        : useDesktopLayout(context)
-                        ? const Padding(padding: EdgeInsets.only(top: 6, bottom: 12), child: SmAppLogo(size: 40))
-                        : null,
                     destinations: HomeTab.values.map((tab) {
-                      return NavigationRailDestination(
+                      return NavigationDestination(
                         icon: _TabIcon(tab: tab, dot: updateDot),
-                        label: Text(tab.label),
+                        label: tab.label,
                       );
                     }).toList(),
                   ),
-                Expanded(
-                  child: SafeArea(
-                    left: sizingInformation.isMobile,
-                    child: Stack(
-                      children: [
-                        SmTabSwitcher(
-                          index: tab.index,
-                          children: const [
-                            TransferTab(),
-                            SmHistoryPage(), // Shuttle: history page
-                            SmSettingsPage(), // Shuttle: settings page
-                          ],
-                        ),
-                        if (_dragAndDropIndicator && !useDesktopLayout(context))
-                          Container(
-                            width: double.infinity,
-                            decoration: BoxDecoration(
-                              color: Theme.of(context).scaffoldBackgroundColor,
-                            ),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                const Icon(Icons.file_download, size: 128),
-                                const SizedBox(height: 30),
-                                Text(t.sendTab.placeItems, style: Theme.of(context).textTheme.titleLarge),
-                              ],
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            // The navigation bar shares the page background, separated by a thin line along its top
-            bottomNavigationBar: sizingInformation.isMobile
-                ? DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border(top: BorderSide(color: context.sm.line)),
-                    ),
-                    child: NavigationBar(
-                      selectedIndex: tab.index,
-                      onDestinationSelected: (index) => vm.changeTab(HomeTab.values[index]),
-                      destinations: HomeTab.values.map((tab) {
-                        return NavigationDestination(
-                          icon: _TabIcon(tab: tab, dot: updateDot),
-                          label: tab.label,
-                        );
-                      }).toList(),
-                    ),
-                  )
-                : null,
-          );
-          return SmAmbient(
-            beneath: checkPlatform([TargetPlatform.windows]) ? const SmWarmUp() : null,
-            child: scaffold,
-          );
-        },
+                )
+              : null,
+        ),
       ),
     );
   }

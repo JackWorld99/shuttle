@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
@@ -10,11 +9,9 @@ import 'package:localsend_app/model/persistence/receive_history_entry.dart';
 import 'package:localsend_app/model/state/send/send_session_state.dart';
 import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
-import 'package:localsend_app/pages/shareme_pair_host_page.dart';
-import 'package:localsend_app/pages/shareme_pair_nearby_page.dart';
 import 'package:localsend_app/pages/shareme_pair_scan_page.dart';
+import 'package:localsend_app/pages/shareme_photo_home.dart' show hasPhotoHome;
 import 'package:localsend_app/pages/shareme_send_page.dart';
-import 'package:localsend_app/pages/shareme_verify_device.dart';
 import 'package:localsend_app/pages/tabs/send_tab.dart' show pickerOptions;
 import 'package:localsend_app/pages/tabs/send_tab_vm.dart';
 import 'package:localsend_app/pages/web_share_page.dart';
@@ -28,37 +25,35 @@ import 'package:localsend_app/provider/network/shareme_presence.dart';
 import 'package:localsend_app/provider/paired_devices_provider.dart';
 import 'package:localsend_app/provider/receive_history_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
+import 'package:localsend_app/provider/selection/shareme_handed_files.dart';
 import 'package:localsend_app/provider/send_queue_provider.dart';
 import 'package:localsend_app/util/native/file_picker.dart';
-import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/shareme_format.dart';
 import 'package:localsend_app/util/shareme_pairing/pair_crypto.dart' show isTailscaleIp;
+import 'package:localsend_app/util/shareme_send_pace.dart';
 import 'package:localsend_app/widget/shareme/ambient.dart';
-import 'package:localsend_app/widget/shareme/confirm_remove_device.dart';
-import 'package:localsend_app/widget/shareme/desktop_layout.dart';
-import 'package:localsend_app/widget/shareme/device_address_dialog.dart';
 import 'package:localsend_app/widget/shareme/device_avatar.dart';
+import 'package:localsend_app/widget/shareme/device_menu.dart';
 import 'package:localsend_app/widget/shareme/film_strip.dart';
 import 'package:localsend_app/widget/shareme/motion.dart';
+import 'package:localsend_app/widget/shareme/notice.dart';
 import 'package:localsend_app/widget/shareme/progress_bar.dart';
-import 'package:localsend_app/widget/shareme/rename_dialog.dart';
+import 'package:localsend_app/widget/shareme/receive_off.dart';
 import 'package:localsend_app/widget/shareme/send_queue_sheet.dart';
 import 'package:localsend_app/widget/shareme/send_target_sheet.dart';
 import 'package:localsend_app/widget/shareme/send_text_sheet.dart';
 import 'package:localsend_app/widget/shareme/sm_card.dart';
 import 'package:localsend_app/widget/shareme/sm_sheets.dart';
 import 'package:localsend_isolates/model/device.dart';
-import 'package:localsend_isolates/model/file_status.dart';
 import 'package:localsend_isolates/model/session_status.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
 
-/// Shuttle home page (the "Transfer" tab), in the warm-color design.
+/// The "Transfer" tab on a television, and what every home page sends with (the functions below).
 ///
-/// Phone, top to bottom: icon and wordmark, scan → Just received (within a day) → My devices → Nearby (only when devices
-/// are found) → selected files → send dock.
-/// PC: device column (My devices, Add device, Nearby) | drop zone + Just received.
+/// Top to bottom: icon and wordmark, scan → Just received (within a day) → My devices → Nearby (only when devices are found) → selected
+/// files → send dock.
 /// Receiving always runs in the background; there is no separate receive page. Sending fully reuses LocalSend's
 /// [sendTabVmProvider]; only the UI is replaced here.
 class TransferTab extends StatefulWidget {
@@ -185,96 +180,6 @@ class _TransferTabState extends State<TransferTab> with Refena, SmTabState {
     return order.where(pickerOptions.contains).toList();
   }
 
-  Future<void> _deviceMenu(FavoriteDevice? favorite, Device? device) async {
-    final add = favorite == null && device != null && device.ip != null;
-    // Unverified devices in "My devices" get an extra "Verify this device" item: only verified ones are auto-accepted and auto-copied
-    final verifyPage = favorite == null || verifiedFingerprints(ref.read(pairedDevicesProvider)).contains(favorite.fingerprint)
-        ? null
-        : verifyPageFor(peerType: knownDeviceType(favorite.fingerprint), online: device);
-    final result = await showSmSheet<_MenuChoice>(
-      context,
-      maxWidth: 380,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (verifyPage != null)
-              ListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-                leading: const Icon(LucideIcons.shieldCheck),
-                title: Text(t.shareme.home.verifyDevice),
-                onTap: () => Navigator.of(context).pop(_MenuChoice.verify),
-              ),
-            // Shuttle: the name shown here for one of "my devices" can be changed any time, not only right after pairing
-            if (favorite != null)
-              ListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-                leading: const Icon(LucideIcons.pencil),
-                title: Text(t.shareme.settings.rename),
-                onTap: () => Navigator.of(context).pop(_MenuChoice.rename),
-              ),
-            // Shuttle: for one of "my devices" that isn't found on its own (device_address_dialog.dart)
-            if (favorite != null)
-              ListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-                leading: const Icon(LucideIcons.network),
-                title: Text(t.shareme.home.enterAddress),
-                onTap: () => Navigator.of(context).pop(_MenuChoice.address),
-              ),
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-              leading: Icon(add ? LucideIcons.plus : LucideIcons.unlink, color: add ? null : context.sm.warn),
-              title: Text(
-                add ? t.shareme.home.addToMine : t.shareme.home.removeFromMine,
-                style: add ? null : ShareMeText.title.copyWith(color: context.sm.warn),
-              ),
-              onTap: () => Navigator.of(context).pop(_MenuChoice.addOrRemove),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (result == null || !mounted) return;
-    if (result == _MenuChoice.verify) {
-      await context.push(verifyPage!);
-      return;
-    }
-    if (result == _MenuChoice.rename) {
-      final name = await showRenameDialog(context, current: favorite!.alias, hint: t.shareme.home.renameHint);
-      if (name == null || !mounted) return;
-      // Empty, or the device's own name, follows its own name again (renameMyDevice); offline its own name isn't known, so the
-      // current one stays then
-      renameMyDevice(ref, favorite.fingerprint, name, ownName: device?.alias ?? favorite.alias);
-      return;
-    }
-    if (result == _MenuChoice.address) {
-      final found = await showDeviceAddressDialog(context, favorite!);
-      if (found != null && mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(content: Text(t.shareme.home.addressFound(name: favorite.alias))));
-      }
-      return;
-    }
-    if (add) {
-      _addToMine(device);
-    } else if (favorite != null) {
-      if (!await confirmRemoveDevice(context, favorite.alias) || !mounted) return;
-      ref.redux(favoritesProvider).dispatch(RemoveFavoriteAction(deviceFingerprint: favorite.fingerprint));
-      ref.redux(pairedDevicesProvider).dispatch(RemovePairedRecordAction(favorite.fingerprint)); // drop its verification record too
-    }
-  }
-
-  /// "Add" next to a nearby device: one tap adds it to "My devices" (unverified, so its transfers still ask; see
-  /// [_deviceMenu] for verifying). Long-press a device row to remove it.
-  void _addToMine(Device device) {
-    final ip = device.ip;
-    if (ip == null) return;
-    ref
-        .redux(favoritesProvider)
-        .dispatch(AddFavoriteAction(FavoriteDevice.fromValues(fingerprint: device.fingerprint, ip: ip, port: device.port, alias: device.alias)));
-  }
-
   @override
   Widget build(BuildContext context) {
     final c = context.sm;
@@ -310,8 +215,6 @@ class _TransferTabState extends State<TransferTab> with Refena, SmTabState {
       (s) => s.target.fingerprint == fingerprint && (s.status == SessionStatus.waiting || s.status == SessionStatus.sending),
     );
 
-    // ── Sections shared by the phone layout and the three-column desktop layout ──
-
     List<Widget> justReceived() {
       if (recent == null) return const [];
       return [
@@ -321,7 +224,14 @@ class _TransferTabState extends State<TransferTab> with Refena, SmTabState {
           child: _RecentCard(
             frames: [
               for (final e in recent)
-                FilmFrame(fileName: e.fileName, fileType: e.fileType, path: e.path, isMessage: e.isMessage, inGallery: e.savedToGallery),
+                FilmFrame(
+                  fileName: e.fileName,
+                  fileType: e.fileType,
+                  path: e.path,
+                  isMessage: e.isMessage,
+                  inGallery: e.savedToGallery,
+                  galleryUri: e.galleryUri,
+                ),
             ],
             fromAlias: recent.first.senderAlias,
             totalBytes: recent.fold<int>(0, (s, e) => s + e.fileSize),
@@ -351,16 +261,16 @@ class _TransferTabState extends State<TransferTab> with Refena, SmTabState {
         session: session,
         transfers: transfers,
         onTap: () async => _tapMine(f, device, session),
-        onLongPress: () async => _deviceMenu(f, device),
+        onLongPress: () async => showDeviceMenu(context, favorite: f, device: device),
       );
     }
 
-    List<Widget> mineSection({required double avatarSize, VoidCallback? onScan, Widget? headerAction}) {
+    List<Widget> mineSection({required double avatarSize, VoidCallback? onScan}) {
       final online = favorites.where((f) => nearby.any((d) => d.fingerprint == f.fingerprint)).toList();
       final offline = favorites.where((f) => !nearby.any((d) => d.fingerprint == f.fingerprint)).toList();
       final collapse = online.isNotEmpty && offline.length >= 2 && !_showOffline;
       return [
-        _SectionHeader(title: t.shareme.home.myDevices, trailing: headerAction),
+        _SectionHeader(title: t.shareme.home.myDevices),
         if (favorites.isEmpty)
           _EmptyMine(onScan: onScan)
         else
@@ -397,17 +307,8 @@ class _TransferTabState extends State<TransferTab> with Refena, SmTabState {
               session: session,
               transfers: transfers,
               onTap: () async => _tapDevice(d, session),
-              onLongPress: () async => _deviceMenu(null, d),
-              // A PC seeing another PC: "Pair" (both sides compare 12 digits); other devices keep "Add"
-              trailing: d.ip == null
-                  ? null
-                  : checkPlatformIsDesktop() && d.deviceType == DeviceType.desktop
-                  ? _AddButton(
-                      icon: LucideIcons.link,
-                      label: t.shareme.pair.nearbyButton,
-                      onTap: () async => context.push(() => SmPairNearbyPage(device: d)),
-                    )
-                  : _AddButton(onTap: () => _addToMine(d)),
+              onLongPress: () async => showDeviceMenu(context, favorite: null, device: d),
+              trailing: d.ip == null ? null : _AddButton(onTap: () => addToMyDevices(ref, d)),
             );
           }).toList(),
         ),
@@ -423,63 +324,9 @@ class _TransferTabState extends State<TransferTab> with Refena, SmTabState {
           );
 
     // Only shown while receiving is off (server not running); normally there is no "Nearby devices can find you" line
-    final receiveOff = server == null ? const _ReceiveOff() : null;
+    final receiveOff = server == null ? const SmReceiveOff() : null;
 
-    // ── PC: three columns (the navigation rail lives in HomePage) → device column 300 | content ──
-    if (useDesktopLayout(context)) {
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            width: 300,
-            child: ListView(
-              padding: const EdgeInsets.only(top: 4, bottom: 16),
-              children: [
-                ?receiveOff,
-                ...mineSection(
-                  avatarSize: 40,
-                  // PCs have no pull-to-refresh, so a small refresh button sits right of the title
-                  headerAction: _HeaderIcon(icon: LucideIcons.refreshCw, tooltip: t.shareme.home.refresh, onTap: _rescan),
-                ),
-                _AddDeviceLink(onTap: () async => context.push(() => const SmPairHostPage())),
-                ...nearbySection(avatarSize: 40),
-              ],
-            ),
-          ),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, box) {
-                final recentRow = justReceived();
-                // The drop zone takes whatever height is left (the recent card needs about 130), so the window has no empty half
-                final zone = math.max(280.0, box.maxHeight - 16 - 20 - (recentRow.isEmpty ? 0 : 130) - (selectionBar == null ? 0 : 72));
-                return ListView(
-                  padding: const EdgeInsets.only(top: 16, bottom: 20) + EdgeInsets.symmetric(horizontal: smSideInset(box.maxWidth, maxWidth: 1100)),
-                  children: [
-                    ?selectionBar,
-                    _DropZone(
-                      height: zone,
-                      // Use the name from "My devices" (it may have been renamed) to match the list on the left, not the peer's own name
-                      targetName: target == null
-                          ? null
-                          : (favorites.firstWhereOrNull((f) => f.fingerprint == target.fingerprint)?.alias ?? target.alias),
-                      onFiles: () async => pickAndSend(context, FilePickerOption.file),
-                      onFolder: () async => pickAndSend(context, FilePickerOption.folder),
-                      onText: () async => showSendTextSheet(context),
-                    ),
-                    ...recentRow,
-                  ],
-                );
-              },
-            ),
-          ),
-        ],
-      );
-    }
-
-    // ── Phone ──
-    // A narrow PC window also uses this phone layout; PCs don't scan (no camera permission on macOS) but show a QR code
-    // instead, like "Add device" in Settings.
-    Future<void> openScan() async => context.push(() => checkPlatformIsDesktop() ? const SmPairHostPage() : const SmPairScanPage());
+    Future<void> openScan() async => context.push(() => const SmPairScanPage());
     return Column(
       children: [
         Expanded(
@@ -544,7 +391,7 @@ Future<void> pickAndSend(BuildContext context, FilePickerOption option) async {
 }
 
 /// After content is picked: sends straight to the default device ([defaultSendTarget]) if there is one; otherwise shows
-/// "Send to". Files dropped onto the PC window also come through here.
+/// "Send to".
 ///
 /// [confirm]: always show "Send to", so the user taps once before anything is sent. Used for content shared in from other
 /// apps: any app on the phone can share text or files to Shuttle, and these used to go straight to the default device,
@@ -566,7 +413,14 @@ Future<void> chooseTargetAndSend(BuildContext context, {bool confirm = false}) a
     // The peer doesn't have Shuttle: fall back to LocalSend's existing "share via link" (downloaded in a browser)
     onShareLink: () async => context.push(() => WebSharePage(files: files)),
   );
-  if (device == null || !context.mounted) return; // sheet dismissed: keep the selection so a device row can still send it
+  // The phone's home screen doesn't show what is selected. Left there, it would go out unseen with whatever is shared next.
+  bool unseen() => hasPhotoHome(ref) && identical(ref.read(selectedSendingFilesProvider), files);
+  if (device == null) {
+    // Dismissed: keep the selection, so a device row can still send it
+    if (unseen()) ref.redux(selectedSendingFilesProvider).dispatch(ClearSelectionAction());
+    return;
+  }
+  if (!context.mounted) return;
   await rememberSendTarget(ref, device.fingerprint);
   if (!context.mounted) return;
   // Shuttle send queue: an offline "my device" was picked: queue it, it goes out once the device is back
@@ -575,11 +429,13 @@ Future<void> chooseTargetAndSend(BuildContext context, {bool confirm = false}) a
       : null;
   if (offlineMine != null) {
     await queueSelectionFor(ref, offlineMine);
-    return;
+  } else {
+    // Must read the latest vm: the vm captured on tap still has no selected files, and sending with it would show "Add
+    // files" once more
+    await ref.read(sendTabVmProvider).onTapDevice(context, device);
   }
-  // Must read the latest vm: the vm captured on tap still has no selected files, and sending with it would show "Add
-  // files" once more
-  await ref.read(sendTabVmProvider).onTapDevice(context, device);
+  // Turned down, stopped, or too much for the queue. The send page can still try again with what it has.
+  if (unseen()) ref.redux(selectedSendingFilesProvider).dispatch(TakeSelectionAction());
 }
 
 /// Shuttle send queue: queues the current selection for [favorite] (offline) and clears it, as sending does
@@ -593,8 +449,7 @@ Future<void> queueSelectionFor(Ref ref, FavoriteDevice favorite) async {
 /// Starts sending the current selection directly. Not vm.onTapDevice: it uses the selection snapshot from when the vm was
 /// built, which lacks the content just added, so it would show "Add to selection" once more.
 Future<void> _sendSelectedTo(Ref ref, Device device) async {
-  final files = ref.read(selectedSendingFilesProvider);
-  ref.redux(selectedSendingFilesProvider).dispatch(ClearSelectionAction()); // don't leave "N selected" on the home page
+  final files = ref.redux(selectedSendingFilesProvider).dispatchTakeResult(TakeSelectionAction()); // no "N selected" stays on the home page
   await rememberSendTarget(ref, device.fingerprint);
   await ref.notifier(sendProvider).startSession(target: device, files: files, background: false);
 }
@@ -609,9 +464,7 @@ Future<void> sendClipboard(BuildContext context) async {
   await ref.global.dispatchAsync(PickFileAction(option: FilePickerOption.clipboard, context: context));
   if (!context.mounted) return;
   if (ref.read(selectedSendingFilesProvider).isEmpty) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(t.shareme.text.clipEmpty)));
+    showNotice(context, t.shareme.text.clipEmpty);
     return;
   }
   final last = lastSendTarget(ref);
@@ -686,81 +539,23 @@ class _TopBar extends StatelessWidget {
   }
 }
 
-/// A banner that only appears when something is wrong (currently only "receiving is off").
-/// Receiving is off. Not said at once: while the app starts it is off for an instant.
-class _ReceiveOff extends StatefulWidget {
-  const _ReceiveOff();
-
-  @override
-  State<_ReceiveOff> createState() => _ReceiveOffState();
-}
-
-class _ReceiveOffState extends State<_ReceiveOff> {
-  late final Timer _timer;
-  var _shown = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer(const Duration(milliseconds: 1500), () => setState(() => _shown = true));
-  }
-
-  @override
-  void dispose() {
-    _timer.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => _shown ? _Banner(text: t.shareme.home.meHidden) : const SizedBox.shrink();
-}
-
-class _Banner extends StatelessWidget {
-  final String text;
-
-  const _Banner({required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.sm;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(color: c.warnContainer, borderRadius: BorderRadius.circular(14)),
-        child: Row(
-          children: [
-            Icon(LucideIcons.wifiOff, size: 18, color: c.warn),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(text, style: ShareMeText.meta.copyWith(color: c.ink)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Section header: title on the left (ink2); on the right, an optional small gray note (e.g. "12 h ago") or a small button.
+/// Section header: title on the left (ink2); on the right, an optional small gray note (e.g. "12 h ago").
 class _SectionHeader extends StatelessWidget {
   final String title;
   final String Function()? note;
-  final Widget? trailing;
 
-  const _SectionHeader({required this.title, this.note, this.trailing});
+  const _SectionHeader({required this.title, this.note});
 
   @override
   Widget build(BuildContext context) {
     final c = context.sm;
     return Padding(
-      padding: EdgeInsets.fromLTRB(22, 18, trailing == null ? 22 : 12, 8),
+      padding: const EdgeInsets.fromLTRB(22, 18, 22, 8),
       child: Row(
         children: [
           Text(title, style: ShareMeText.section.copyWith(color: c.ink2)),
           const Spacer(),
           if (note != null) SmTicking(note!, style: ShareMeText.meta.copyWith(color: c.ink2)),
-          ?trailing,
         ],
       ),
     );
@@ -869,8 +664,6 @@ class _MoreRow extends StatelessWidget {
   }
 }
 
-enum _MenuChoice { addOrRemove, verify, address, rename }
-
 /// Device row: "avatar | name and status | trailing control"; during a transfer, a transfer block expands under the name.
 /// The status only says "Online / Online · remote / Offline"; verified devices get a small green check at the avatar's
 /// bottom right, unverified ones get "· Not verified" after the status.
@@ -916,8 +709,6 @@ class _DeviceRow extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       onLongPress: onLongPress,
-      // Shuttle: on the PC the device menu opens with a right click as well (holding the mouse button down isn't obvious)
-      onSecondaryTap: onLongPress,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 13, 12, 13),
         child: Row(
@@ -989,13 +780,11 @@ class _DeviceRow extends StatelessWidget {
   }
 }
 
-/// "Add" next to a nearby device ("Pair" when a PC sees another PC).
+/// "Add" next to a nearby device.
 class _AddButton extends StatelessWidget {
   final VoidCallback onTap;
-  final IconData icon;
-  final String? label;
 
-  const _AddButton({required this.onTap, this.icon = LucideIcons.plus, this.label});
+  const _AddButton({required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -1021,9 +810,9 @@ class _AddButton extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(icon, size: 16, color: c.ink),
+                    Icon(LucideIcons.plus, size: 16, color: c.ink),
                     const SizedBox(width: 4),
-                    Text(label ?? t.shareme.home.add, style: ShareMeText.label.copyWith(color: c.ink, fontSize: 14)),
+                    Text(t.shareme.home.add, style: ShareMeText.label.copyWith(color: c.ink, fontSize: 14)),
                   ],
                 ),
               ),
@@ -1045,26 +834,15 @@ class _TransferBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.sm;
-    var total = 0;
-    var current = 0;
-    for (final f in session.files.values) {
-      if (transfers.getStatus(sessionId: session.sessionId, fileId: f.file.id) == FileStatus.skipped) continue;
-      total += f.file.size;
-      current += (transfers.getProgress(sessionId: session.sessionId, fileId: f.file.id) * f.file.size).round();
-    }
+    final pace = sendPace(session, transfers);
     final waiting = session.status == SessionStatus.waiting;
-    final ratio = total == 0 ? 0.0 : (current / total).clamp(0.0, 1.0);
-    final start = session.startTime;
-    final elapsedMs = start == null ? 0 : DateTime.now().millisecondsSinceEpoch - start;
-    final speed = elapsedMs > 500 ? current / (elapsedMs / 1000) : 0.0;
-    final remaining = speed > 0 ? Duration(seconds: ((total - current) / speed).round()) : null;
 
     final caption = waiting
         // Checksums are computed before the request goes out, so it isn't "waiting for acceptance" yet
         ? (session.hashedFileCount < session.files.length
               ? t.shareme.send.preparing(curr: session.hashedFileCount, n: session.files.length)
               : t.shareme.home.waiting(n: session.files.length))
-        : formatPace(left: remaining, speed: speed);
+        : formatPace(left: pace.left, speed: pace.speed);
     return Padding(
       padding: const EdgeInsets.only(top: 9, right: 6),
       child: Column(
@@ -1072,11 +850,11 @@ class _TransferBlock extends StatelessWidget {
         children: [
           Row(
             children: [
-              Expanded(child: SmProgressBar(value: waiting ? null : ratio, height: 7)),
+              Expanded(child: SmProgressBar(value: waiting ? null : pace.sent, height: 7)),
               if (!waiting) ...[
                 const SizedBox(width: 10),
                 Text(
-                  '${(ratio * 100).floor()}%',
+                  '${(pace.sent * 100).floor()}%',
                   style: ShareMeText.data.copyWith(color: c.ink, fontSize: 13.5, fontWeight: FontWeight.w600),
                 ),
               ],
@@ -1371,264 +1149,6 @@ class _DockButton extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// Desktop drop zone: card with a warm light behind the glossy upload icon + a title + "or press Ctrl+V to send the clipboard" +
-/// three small buttons.
-/// - While dragging over: accent border, light warm background, "Release, then choose who to send to"; nothing jumps.
-///   The OS doesn't say how many files or how big while dragging (desktop_drop only gives the file list on drop), so no
-///   count is shown.
-/// - "Drop onto a device on the left to send directly" isn't done yet: each row would need its own drop target, which
-///   would compete with the window-wide one; left for later.
-class _DropZone extends StatelessWidget {
-  /// With a default device the title says "Drop here to send to `name`" (dropping sends right away)
-  final String? targetName;
-  final double height;
-  final VoidCallback onFiles;
-  final VoidCallback onFolder;
-  final VoidCallback onText;
-
-  const _DropZone({required this.targetName, required this.height, required this.onFiles, required this.onFolder, required this.onText});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.sm;
-    return ValueListenableBuilder<bool>(
-      valueListenable: shareMeDragActive,
-      builder: (context, active, _) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-          // The height follows the window at once; only the colors are animated
-          child: SizedBox(
-            height: height,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                DecoratedBox(decoration: smCardDecoration(c, radius: ShareMeSize.radiusGroup)),
-                // Faded in on top: blending the card's translucent color into this one would flash light gray halfway in dark mode
-                AnimatedOpacity(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOut,
-                  opacity: active ? 1 : 0,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: c.accentSoft,
-                      borderRadius: BorderRadius.circular(ShareMeSize.radiusGroup),
-                      border: Border.all(color: c.accent, width: 2),
-                    ),
-                  ),
-                ),
-                // A soft warm light behind the icon
-                SmGlow(
-                  color: c.glow1.withValues(alpha: c.glow1.a * 0.45),
-                  center: const Alignment(0, -0.42),
-                  radius: 0.75,
-                  corner: ShareMeSize.radiusGroup - 1,
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      child: TweenAnimationBuilder<double>(
-                        tween: Tween(end: active ? 1 : 0),
-                        duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 280),
-                        curve: Curves.easeOutCubic,
-                        // Everything keeps its place while a file is dragged over; the buttons only fade and the icon and title glide to
-                        // the middle, so nothing jumps
-                        builder: (context, v, _) => Transform.translate(
-                          offset: Offset(0, 46 * v),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Transform.scale(scale: 1 + 0.14 * v, child: _DropIcon(active ? LucideIcons.download : LucideIcons.upload)),
-                              const SizedBox(height: 18),
-                              SmSwap(
-                                duration: const Duration(milliseconds: 280),
-                                alignment: Alignment.center,
-                                child: Text(
-                                  targetName == null
-                                      ? (active ? t.shareme.home.dropActive : t.shareme.home.dropTitle)
-                                      : (active ? t.shareme.home.dropActiveTo(name: targetName!) : t.shareme.home.dropTitleTo(name: targetName!)),
-                                  key: ValueKey(active),
-                                  style: ShareMeText.title.copyWith(color: c.ink, fontSize: 21, height: 28 / 21, fontWeight: FontWeight.w700),
-                                  textAlign: TextAlign.center,
-                                ),
-                              ),
-                              IgnorePointer(
-                                ignoring: active,
-                                child: ExcludeSemantics(
-                                  excluding: active,
-                                  child: Opacity(
-                                    opacity: (1 - v * 1.6).clamp(0.0, 1.0),
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const SizedBox(height: 6),
-                                        Text(
-                                          checkPlatform([TargetPlatform.macOS]) ? t.shareme.home.dropHintMac : t.shareme.home.dropHint,
-                                          style: ShareMeText.meta.copyWith(color: c.ink2, fontSize: 14),
-                                          textAlign: TextAlign.center,
-                                        ),
-                                        const SizedBox(height: 22),
-                                        // One row at every width: a narrow window makes the buttons a little smaller
-                                        FittedBox(
-                                          fit: BoxFit.scaleDown,
-                                          child: Row(
-                                            children: [
-                                              FilledButton.icon(
-                                                onPressed: onFiles,
-                                                style: FilledButton.styleFrom(
-                                                  minimumSize: const Size(64, 46),
-                                                  padding: const EdgeInsets.symmetric(horizontal: 22),
-                                                ),
-                                                icon: const Icon(LucideIcons.file, size: 18),
-                                                label: Text(t.shareme.home.pickFiles),
-                                              ),
-                                              const SizedBox(width: 10),
-                                              _TonalChipButton(icon: LucideIcons.folder, label: t.shareme.home.pickFolder, onTap: onFolder),
-                                              const SizedBox(width: 10),
-                                              _TonalChipButton(icon: LucideIcons.type, label: t.shareme.home.sendTextOrLink, onTap: onText),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-/// The drop zone's round icon: brand gradient with a glossy upper edge, like the device avatars and the app icon.
-class _DropIcon extends StatelessWidget {
-  final IconData icon;
-
-  const _DropIcon(this.icon);
-
-  static const _size = 72.0;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: _size,
-      height: _size,
-      decoration: BoxDecoration(
-        gradient: ShareMeGradients.brand,
-        shape: BoxShape.circle,
-        boxShadow: [
-          BoxShadow(
-            color: ShareMeGradients.glow.withValues(alpha: 0.42),
-            blurRadius: 26,
-            spreadRadius: -8,
-            offset: const Offset(0, 12),
-          ),
-        ],
-      ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Positioned(
-            left: _size * 0.12,
-            right: _size * 0.12,
-            top: _size * 0.04,
-            height: _size * 0.46,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(_size * 0.4),
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Colors.white.withValues(alpha: 0.36), Colors.white.withValues(alpha: 0)],
-                ),
-              ),
-            ),
-          ),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 260),
-            // Out first, then in: two arrows on top of each other would look like a third icon
-            switchInCurve: const Interval(0.5, 1),
-            switchOutCurve: const Interval(0.5, 1),
-            child: Icon(icon, key: ValueKey(icon), size: 30, color: Colors.white),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _TonalChipButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-
-  const _TonalChipButton({required this.icon, required this.label, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return ElevatedButton.icon(
-      onPressed: onTap,
-      style: ElevatedButton.styleFrom(minimumSize: const Size(64, 46), padding: const EdgeInsets.symmetric(horizontal: 18)),
-      icon: Icon(icon, size: 18),
-      label: Text(label),
-    );
-  }
-}
-
-/// "+ Add device" in the desktop device column (opens the QR code page for a phone to scan).
-class _AddDeviceLink extends StatelessWidget {
-  final VoidCallback onTap;
-
-  const _AddDeviceLink({required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.sm;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 16, 0),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton.icon(
-          onPressed: onTap,
-          icon: Icon(LucideIcons.plus, size: 18, color: c.ink2),
-          label: Text(t.shareme.home.addDevice, style: ShareMeText.label.copyWith(color: c.ink2, fontSize: 14)),
-        ),
-      ),
-    );
-  }
-}
-
-/// Small icon button right of a section title ("Refresh" on the PC).
-class _HeaderIcon extends StatelessWidget {
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-
-  const _HeaderIcon({required this.icon, required this.tooltip, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.sm;
-    return IconButton(
-      tooltip: tooltip,
-      onPressed: onTap,
-      visualDensity: VisualDensity.standard,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints.tightFor(width: 32, height: 28),
-      iconSize: 17,
-      icon: Icon(icon, color: c.ink3),
     );
   }
 }

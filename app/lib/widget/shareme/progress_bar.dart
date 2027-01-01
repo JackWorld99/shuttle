@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:localsend_app/config/shareme_theme.dart';
 
-/// Transfer progress: a soft track and a fill in the brand's warm gradient, with a light upper edge and a faint glow under it.
+/// Transfer progress: a soft track and a fill in the brand's warm gradient, with a faint glow under it.
 /// Moves smoothly between values. Without a [value] it is the usual "working on it" animation.
 class SmProgressBar extends StatelessWidget {
   /// 0 to 1; null while there is nothing to measure yet
@@ -62,15 +62,6 @@ class _BarPainter extends CustomPainter {
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, size.height * (dark ? 0.9 : 0.6)),
     );
     canvas.drawRRect(shape, Paint()..shader = const LinearGradient(colors: _fill).createShader(bar));
-    canvas.drawRRect(
-      shape,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.center,
-          colors: [Colors.white.withValues(alpha: 0.38), Colors.white.withValues(alpha: 0)],
-        ).createShader(bar),
-    );
   }
 
   @override

@@ -17,7 +17,7 @@ import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/http_provider.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart' show isInsecureTrustedDevice;
-import 'package:localsend_app/provider/network/shareme_presence.dart' show askDeviceNow, movedTo, rememberedIps;
+import 'package:localsend_app/provider/network/shareme_presence.dart' show askDeviceNow, goneFrom, movedTo, rememberedIps;
 import 'package:localsend_app/provider/network/shareme_reconnect_wake.dart';
 import 'package:localsend_app/provider/network/shareme_send_resume.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
@@ -562,6 +562,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
             state: (s) => s?.copyWith(
               status: SessionStatus.finishedWithErrors,
               errorMessage: e.humanErrorMessage,
+              unanswered: e is! rust_http.RsHttpClientError_Json,
             ),
           );
           return;
@@ -1254,9 +1255,10 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
   /// Shuttle: sends the first request of [sessionId], and returns the answer with the receiver as it was reached (null: the user
   /// canceled). The list can have the receiver at an address where it can't be reached: it just left the Wi-Fi, or its firewall
   /// lets in only one of its networks. A connection that nobody answers takes 10 s to fail, so when there is no answer for
-  /// [lookElsewhereAfter], or the request fails, the receiver is asked at every address it is known by. If it answers at another
-  /// address and not at this one, the request goes there instead, and the session with it. If it answers at this one, it has the
-  /// request and its user is deciding: it is not sent a second one.
+  /// [lookElsewhereAfter], or the request fails, one of "my devices" is asked at every address it is known by. If it answers at
+  /// another address and not at this one, the request goes there instead, and the session with it. If it answers at this one, it has
+  /// the request and its user is deciding: it is not sent a second one. If it answers nowhere for [noAnswerAfter], it isn't there:
+  /// this fails, and the list says so too.
   /// With [remote] false it doesn't go over Tailscale instead (only the list follows).
   Future<(Device, rust_http.PrepareUploadResult)?> _requestWhereItAnswers(
     String sessionId, {
@@ -1265,28 +1267,46 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     required String? pin,
     required bool remote,
   }) async {
+    void deciding(bool value) => state = state.updateSession(
+      sessionId: sessionId,
+      state: (s) => s?.copyWith(deciding: value),
+    );
+
     for (var moved = false; ; moved = true) {
       final target = state[sessionId]?.target;
       if (target == null) return null;
+      if (state[sessionId]!.deciding) deciding(false);
       final cancelToken = rust_cancel.createCancellationToken();
       _prepareUploadCancelTokens[sessionId] = cancelToken;
 
+      final started = DateTime.now();
+      final waited = Stopwatch()..start();
       Timer? timer;
       Future<Device?>? lastLook;
+      var gaveUp = false;
       // Only read when there is no answer: a send that is answered right away goes as it always did
-      bool hasOther() => !moved && rememberedIps(ref, target.fingerprint).any((ip) => ip != target.ip);
-      Future<Device?> look() => lastLook = askDeviceNow(ref, target, timeout: lookElsewhereAfter);
-      void lookLater() {
-        timer = Timer(lookElsewhereAfter, () async {
-          if (!hasOther()) return;
+      bool mine() => rememberedIps(ref, target.fingerprint).isNotEmpty;
+      Future<Device?> look() => lastLook = askDeviceNow(ref, target, timeout: lookTimeout);
+      void lookIn(Duration wait) {
+        timer = Timer(wait, () async {
+          if (!mine()) return;
+          final asked = waited.elapsed;
           final found = await look();
           if (timer == null) return; // the request is over
-          if (found == null) return lookLater();
-          if (found.ip != target.ip) cancelToken.cancel(); // continues below, with what this look found
+          if (found == null) {
+            if (waited.elapsed >= noAnswerAfter) {
+              gaveUp = true;
+              return cancelToken.cancel(); // fails below
+            }
+            final left = lookElsewhereAfter - (waited.elapsed - asked);
+            return lookIn(left.isNegative ? Duration.zero : left);
+          }
+          if (found.ip == target.ip) return deciding(true);
+          if (!moved) cancelToken.cancel(); // continues below, with what this look found
         });
       }
 
-      lookLater();
+      lookIn(lookElsewhereAfter);
       try {
         final result = await client.prepareUpload(
           protocol: target.getProtocolType(),
@@ -1306,10 +1326,16 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
         timer?.cancel();
         timer = null;
         if (state[sessionId] == null) return null;
-        if (!hasOther()) rethrow;
+        if (!mine()) rethrow;
         final found = await (lastLook ?? look());
         if (state[sessionId] == null) return null;
-        if (found == null || found.ip == target.ip) rethrow;
+        if (found == null) {
+          _logger.info('$sessionId: no answer from ${target.alias} after ${waited.elapsedMilliseconds} ms');
+          goneFrom(ref, target, since: started);
+          if (gaveUp) throw rust_http.RsHttpClientError.other('No answer from ${target.ip}');
+          rethrow;
+        }
+        if (moved || found.ip == target.ip) rethrow;
         movedTo(ref, found, from: target.ip!);
         if (!remote && isRemoteDevice(found)) rethrow;
         _followReceiver(sessionId, found);
@@ -1534,7 +1560,8 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     }
     if (recordHistory) _recordSentHistory(sessionState); // Shuttle: must run before the session (and its file statuses) is removed
     state = state.removeSession(ref, sessionId);
-    if (sessionState.status == SessionStatus.finished && ref.read(settingsProvider).sendMode == SendMode.single) {
+    // Shuttle: not after a send that ran by itself. What is selected by now is something else.
+    if (sessionState.status == SessionStatus.finished && ref.read(settingsProvider).sendMode == SendMode.single && !_tracked.contains(sessionId)) {
       // clear selected files
       ref.redux(selectedSendingFilesProvider).dispatch(ClearSelectionAction());
     }

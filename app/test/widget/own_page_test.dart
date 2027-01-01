@@ -34,7 +34,7 @@ void main() {
 
   testWidgets('goes home when nothing is on top', (tester) async {
     await start(tester);
-    closeOwnPage(transfer, toRoot);
+    closeOwnPage(transfer, close: toRoot);
     await tester.pumpAndSettle();
     expect(find.text('Home'), findsOneWidget);
     expect(find.text('Delivered'), findsNothing);
@@ -44,7 +44,7 @@ void main() {
     final navigator = await start(tester);
     navigator.push(MaterialPageRoute<void>(builder: (_) => requestPage()));
     await tester.pumpAndSettle();
-    closeOwnPage(transfer, toRoot);
+    closeOwnPage(transfer, close: toRoot);
     await tester.pumpAndSettle();
     expect(find.text('Request'), findsOneWidget);
     expect(declined, 0);
@@ -60,7 +60,7 @@ void main() {
     final navigator = await start(tester);
     unawaited(showModalBottomSheet<void>(context: transfer, builder: (_) => const Text('Stop sending?')));
     await tester.pumpAndSettle();
-    closeOwnPage(transfer, toRoot, ownSheet: true);
+    closeOwnPage(transfer, close: toRoot, ownSheet: true);
     await tester.pumpAndSettle();
     expect(find.text('Stop sending?'), findsNothing);
     expect(find.text('Home'), findsOneWidget);
@@ -72,7 +72,7 @@ void main() {
     navigator.pop();
     await tester.pump();
     navigator.push(MaterialPageRoute<void>(builder: (_) => requestPage()));
-    closeOwnPage(transfer, toRoot);
+    closeOwnPage(transfer, close: toRoot);
     await tester.pumpAndSettle();
     expect(find.text('Request'), findsOneWidget);
     expect(declined, 0);

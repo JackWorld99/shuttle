@@ -48,6 +48,6 @@ void main() {
     expect(controller.text, isEmpty);
     expect(long, text);
     expect(tester.takeException(), isNull);
-    expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+    expect(clock.elapsed, lessThan(const Duration(seconds: 30))); // usually well under one; a busy PC took nine
   });
 }

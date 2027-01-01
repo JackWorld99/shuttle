@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
 import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/util/native/shell_open.dart';
 import 'package:logging/logging.dart';
-import 'package:open_file/open_file.dart';
 
 final _logger = Logger('OpenFolder');
 
@@ -37,8 +37,8 @@ Future<void> openFolder({
     folderPath = '$folderPath/';
   }
 
-  final result = await OpenFile.open(folderPath);
-  _logger.info('Open folder result: ${result.message}, path: $folderPath');
+  final opened = await openPath(folderPath);
+  _logger.info('Open folder result: $opened, path: $folderPath');
 }
 
 /// Opens [folderPath] in the platform's file manager with [fileName] selected.

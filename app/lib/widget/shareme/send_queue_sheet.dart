@@ -16,6 +16,7 @@ import 'package:localsend_app/util/shareme_format.dart';
 import 'package:localsend_app/widget/shareme/bottom_actions.dart';
 import 'package:localsend_app/widget/shareme/device_avatar.dart';
 import 'package:localsend_app/widget/shareme/film_strip.dart';
+import 'package:localsend_app/widget/shareme/notice.dart';
 import 'package:localsend_app/widget/shareme/send_text_sheet.dart' show looksLikeLink;
 import 'package:localsend_app/widget/shareme/sm_card.dart';
 import 'package:localsend_app/widget/shareme/sm_sheets.dart';
@@ -26,36 +27,45 @@ import 'package:routerino/routerino.dart';
 // Shuttle: the send queue as the user sees it. Tapping a "my device" that is offline (or one with something waiting) opens "Waiting for
 // X": each batch with its own "Cancel", plus "Cancel all" and "Try now" / "Send now".
 
+/// What something in the queue waits for: that the device is back, that it is done with what someone else sends it, or that the send
+/// before it is over
+enum QueueWait { back, free, turn }
+
 /// Queues [files] for one of "my devices" and says so ("Queued … Undo"), then asks whether the device is there after all (it may
 /// just have been shown as offline). Returns the batch, or null when it couldn't be queued (the reason is shown instead).
-Future<QueuedSend?> queueAndTell(Ref ref, {required String fingerprint, required String alias, required List<CrossFile> files}) async {
+Future<QueuedSend?> queueAndTell(
+  Ref ref, {
+  required String fingerprint,
+  required String alias,
+  required List<CrossFile> files,
+  QueueWait until = QueueWait.back,
+}) async {
   final (:entry, :refusal) = await queueForDevice(ref, fingerprint: fingerprint, alias: alias, files: files);
   if (entry != null) unawaited(ref.global.dispatchAsync(CheckPresenceAction(force: true)));
   final context = Routerino.context;
-  final messenger = context.mounted ? ScaffoldMessenger.maybeOf(context) : null;
-  if (messenger == null) return entry;
-  messenger.hideCurrentSnackBar();
+  if (!context.mounted) return entry;
   if (entry == null) {
-    messenger.showSnackBar(
-      SnackBar(content: Text(refusal == QueueRefusal.full ? t.shareme.queue.full(name: alias) : t.shareme.queue.tooLarge)),
-    );
+    showNotice(context, refusal == QueueRefusal.full ? t.shareme.queue.full(name: alias) : t.shareme.queue.tooLarge);
     return null;
   }
-  messenger.showSnackBar(
-    SnackBar(
-      content: Text(t.shareme.queue.added(name: alias)),
-      action: SnackBarAction(
-        label: t.shareme.queue.undo,
-        onPressed: () {
-          final runner = SendQueueRunner.instance;
-          if (runner != null) {
-            runner.cancel(entry.id);
-          } else {
-            ref.redux(sendQueueProvider).dispatch(RemoveQueuedSendsAction.id(entry.id));
-          }
-        },
-      ),
-    ),
+  showNotice(
+    context,
+    t.shareme.queue.added,
+    note: switch (until) {
+      QueueWait.back => t.shareme.queue.whenBack(name: alias),
+      QueueWait.free => t.shareme.queue.whenFree(name: alias),
+      QueueWait.turn => t.shareme.queue.next,
+    },
+    action: t.shareme.queue.undo,
+    onAction: () {
+      final runner = SendQueueRunner.instance;
+      if (runner != null) {
+        runner.cancel(entry.id);
+      } else {
+        ref.redux(sendQueueProvider).dispatch(RemoveQueuedSendsAction.id(entry.id));
+      }
+    },
+    duration: const Duration(seconds: 6),
   );
   return entry;
 }

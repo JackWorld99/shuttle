@@ -143,6 +143,8 @@ class _Discovery extends Fake implements IsolateConnector<IsolateTaskStreamResul
   Future<void> settle() async {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     await Future.wait(_adding);
+    // Whoever listens hears of it a little later than the list changes
+    await pumpEventQueue();
   }
 }
 

@@ -16,6 +16,9 @@ class BottomActions extends StatelessWidget {
   /// The same on every page, so the buttons never move around
   static const padding = EdgeInsets.fromLTRB(16, 8, 16, 16);
 
+  /// Above them there is room for a notice ([SmScaffold.noticeBottom])
+  static const noticeBottom = 8 + ShareMeSize.buttonH + 16 + 8;
+
   const BottomActions({
     required this.secondaryLabel,
     required this.onSecondary,

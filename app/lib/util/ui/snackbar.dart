@@ -1,13 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:localsend_app/widget/shareme/notice.dart';
 
 extension SnackbarExt on BuildContext {
-  void showSnackBar(String text) {
-    final scaffold = ScaffoldMessenger.of(this);
-    scaffold.removeCurrentSnackBar();
-    scaffold.showSnackBar(
-      SnackBar(
-        content: Text(text),
-      ),
-    );
-  }
+  void showSnackBar(String text) => showNotice(this, text);
 }

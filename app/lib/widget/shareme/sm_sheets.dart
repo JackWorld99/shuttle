@@ -114,8 +114,8 @@ Future<FilePickerOption?> showSendOptions(
               LayoutBuilder(
                 builder: (context, box) {
                   const gap = 10.0;
-                  // Three to a row on phones, four on a PC; as many tiles as needed, all the same size
-                  final columns = box.maxWidth >= 400 && options.length == 4 ? 4 : 3;
+                  // Four fit into one row: three and one below looks as if something were missing
+                  final columns = options.length == 4 ? 4 : 3;
                   final width = (box.maxWidth - gap * (columns - 1)) / columns;
                   return Wrap(
                     spacing: gap,

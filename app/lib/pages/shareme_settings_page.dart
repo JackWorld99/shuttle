@@ -5,6 +5,7 @@ import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/model/persistence/favorite_device.dart';
 import 'package:localsend_app/pages/language_page.dart';
 import 'package:localsend_app/pages/shareme_advanced_page.dart';
+import 'package:localsend_app/pages/shareme_history_page.dart';
 import 'package:localsend_app/pages/shareme_pair_host_page.dart';
 import 'package:localsend_app/pages/shareme_pair_scan_page.dart';
 import 'package:localsend_app/pages/shareme_verify_device.dart';
@@ -17,6 +18,7 @@ import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/paired_devices_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
+import 'package:localsend_app/provider/shareme_auto_copy.dart';
 import 'package:localsend_app/provider/shareme_update_provider.dart';
 import 'package:localsend_app/provider/version_provider.dart';
 import 'package:localsend_app/util/i18n.dart';
@@ -32,6 +34,7 @@ import 'package:localsend_app/widget/shareme/ambient.dart';
 import 'package:localsend_app/widget/shareme/confirm_remove_device.dart';
 import 'package:localsend_app/widget/shareme/device_avatar.dart';
 import 'package:localsend_app/widget/shareme/motion.dart';
+import 'package:localsend_app/widget/shareme/notice.dart';
 import 'package:localsend_app/widget/shareme/rename_dialog.dart';
 import 'package:localsend_app/widget/shareme/setting_rows.dart';
 import 'package:localsend_app/widget/shareme/sm_card.dart';
@@ -159,7 +162,11 @@ class _SmSettingsPageState extends State<SmSettingsPage> with Refena, WidgetsBin
         : settings.quickSaveFromFavorites
         ? _ReceiveMode.favorites
         : _ReceiveMode.ask;
-    final mode = await showSmSheet<_ReceiveMode>(context, builder: (context) => _ReceiveModeSheet(current: current));
+    final allVerified = _allVerified(ref.read(favoritesProvider), verifiedFingerprints(ref.read(pairedDevicesProvider)));
+    final mode = await showSmSheet<_ReceiveMode>(
+      context,
+      builder: (context) => _ReceiveModeSheet(current: current, allVerified: allVerified),
+    );
     if (mode == null || mode == current) return;
     final notifier = ref.notifier(settingsProvider);
     await notifier.setQuickSave(mode == _ReceiveMode.all);
@@ -287,12 +294,14 @@ class _SmSettingsPageState extends State<SmSettingsPage> with Refena, WidgetsBin
     final alias = server?.alias ?? settings.alias;
     final s = t.shareme.settings;
 
-    // The second option auto-accepts only from verified devices in "My devices"
+    // The second option auto-accepts only from verified devices in "My devices". Pairing verifies them, so usually that is all of them.
     final receiveMode = settings.quickSave
         ? s.modeAllShort
-        : settings.quickSaveFromFavorites
-        ? s.modeVerifiedShort
-        : s.modeAskShort;
+        : !settings.quickSaveFromFavorites
+        ? s.modeAskShort
+        : _allVerified(favorites, verified)
+        ? s.modeFavoritesShort
+        : s.modeVerifiedShort;
     // How many of the two readable items (notifications, battery optimization) aren't set up yet
     final backgroundMissing = [_notification, _battery].where((p) => p != null && !p.isGranted).length;
     final theme = switch (settings.theme) {
@@ -305,8 +314,8 @@ class _SmSettingsPageState extends State<SmSettingsPage> with Refena, WidgetsBin
       padding: const EdgeInsets.only(bottom: 24),
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(22, 14, 22, 12),
-          child: Text(s.title, style: ShareMeText.headline.copyWith(color: c.ink)),
+          padding: const EdgeInsets.fromLTRB(0, 14, 22, 12),
+          child: Align(alignment: Alignment.centerLeft, child: SmPageTitle(s.title)),
         ),
 
         // Auto-update: a new version only shows up as a row here (no popup); a failed verification is reported here too
@@ -351,6 +360,14 @@ class _SmSettingsPageState extends State<SmSettingsPage> with Refena, WidgetsBin
                       )
                     : const SmRowChevron(),
                 onTap: _pickDestination,
+              ),
+            // On a phone it is on the home screen
+            if (checkPlatformIsDesktop())
+              SmRow(
+                lead: const SmIconTile(icon: LucideIcons.history),
+                title: t.shareme.nav.history,
+                trailing: const SmRowChevron(),
+                onTap: () async => context.push(() => const SmScaffold(body: SafeArea(bottom: false, child: SmHistoryPage()))),
               ),
             if (checkPlatformWithGallery())
               SmRow(
@@ -449,15 +466,12 @@ class _SmSettingsPageState extends State<SmSettingsPage> with Refena, WidgetsBin
 Future<void> startShuttleUpdate(BuildContext context, Ref ref) async {
   final update = ref.notifier(smUpdateProvider);
   final u = t.shareme.update;
-  void snack(String text) => ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text)));
   if (update.transferActive) {
-    snack(u.busy);
+    showNotice(context, u.busy);
     return;
   }
   final ok = await update.update();
-  if (!ok && context.mounted) snack(ref.read(smUpdateProvider).phase == SmUpdatePhase.available ? u.downloadFailed : u.openFailed);
+  if (!ok && context.mounted) showNotice(context, ref.read(smUpdateProvider).phase == SmUpdatePhase.available ? u.downloadFailed : u.openFailed);
 }
 
 /// The "New version … · Update" row at the top of Settings.
@@ -571,6 +585,13 @@ class _SmMorePageState extends State<_SmMorePage> with Refena {
                 trailing: Switch(value: settings.receivePin != null, onChanged: (_) async => _toggleReceivePin()),
                 onTap: _toggleReceivePin,
               ),
+              if (checkPlatformIsDesktop())
+                SmRow(
+                  title: s.autoCopy,
+                  subtitle: s.autoCopyNote,
+                  trailing: Switch(value: context.watch(autoCopyProvider), onChanged: (v) async => ref.notifier(autoCopyProvider).set(v)),
+                  onTap: () async => ref.notifier(autoCopyProvider).set(!ref.read(autoCopyProvider)),
+                ),
               SmRow(
                 title: s.saveToHistoryShort,
                 trailing: Switch(value: settings.saveToHistory, onChanged: (v) async => ref.notifier(settingsProvider).setSaveToHistory(v)),
@@ -732,9 +753,7 @@ class _BackgroundPageState extends State<_BackgroundPage> with WidgetsBindingObs
   Future<void> _openMiui(Future<String> Function() open) async {
     final opened = await open();
     if (opened == 'appDetails' && mounted) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(t.shareme.settings.openedAppDetails)));
+      showNotice(context, t.shareme.settings.openedAppDetails);
     }
   }
 
@@ -844,11 +863,16 @@ class _ChoiceSheet<T> extends StatelessWidget {
 
 enum _ReceiveMode { favorites, ask, all }
 
+bool _allVerified(List<FavoriteDevice> mine, Set<String> verified) => mine.every((d) => verified.contains(d.fingerprint));
+
 /// The three "When files arrive" options. "Accept from every device" spells out its risk in amber.
 class _ReceiveModeSheet extends StatelessWidget {
   final _ReceiveMode current;
 
-  const _ReceiveModeSheet({required this.current});
+  /// None of "my devices" would still have to ask
+  final bool allVerified;
+
+  const _ReceiveModeSheet({required this.current, required this.allVerified});
 
   @override
   Widget build(BuildContext context) {
@@ -879,7 +903,7 @@ class _ReceiveModeSheet extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(22, 0, 22, 8),
               child: Text(s.whenReceiving, style: ShareMeText.title.copyWith(color: c.ink, fontSize: 18)),
             ),
-            option(_ReceiveMode.favorites, s.modeVerified),
+            option(_ReceiveMode.favorites, allVerified ? s.modeFavorites : s.modeVerified),
             option(_ReceiveMode.ask, s.modeAsk),
             option(_ReceiveMode.all, s.modeAll, warn: s.modeAllWarn),
           ],

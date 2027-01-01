@@ -47,6 +47,7 @@ class AddHistoryEntryAction extends ReduxAction<ReceiveHistoryService, List<Rece
   final String? senderFingerprint; // Shuttle
   final bool? checksumVerified; // Shuttle
   final String? batchId; // Shuttle
+  final String? galleryUri; // Shuttle
 
   AddHistoryEntryAction({
     required this.entryId,
@@ -61,6 +62,7 @@ class AddHistoryEntryAction extends ReduxAction<ReceiveHistoryService, List<Rece
     this.senderFingerprint,
     this.checksumVerified,
     this.batchId,
+    this.galleryUri,
   });
 
   @override
@@ -83,6 +85,7 @@ class AddHistoryEntryAction extends ReduxAction<ReceiveHistoryService, List<Rece
         senderFingerprint: senderFingerprint,
         checksumVerified: checksumVerified,
         batchId: batchId,
+        galleryUri: galleryUri,
       ),
       ...state,
     ].take(_maxHistoryEntries).toList();

@@ -62,36 +62,12 @@ class DeviceAvatar extends StatelessWidget {
                     ]
                   : null,
             ),
-      child: Stack(
-        alignment: Alignment.center,
-        fit: StackFit.expand,
-        children: [
-          // Glossy top edge, like the app icon
-          if (warm && size >= 30)
-            Positioned(
-              left: size * 0.05,
-              right: size * 0.05,
-              top: size * 0.03,
-              height: size * 0.44,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(size * 0.28),
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.white.withValues(alpha: 0.34), Colors.white.withValues(alpha: 0)],
-                  ),
-                ),
-              ),
-            ),
-          Center(
-            child: Icon(
-              icon ?? deviceTypeIcon(deviceType),
-              size: size * 0.5,
-              color: warm ? Colors.white : (offline ? c.ink3 : c.ink2),
-            ),
-          ),
-        ],
+      // Together with the tile
+      child: TweenAnimationBuilder<Color?>(
+        tween: ColorTween(end: warm ? Colors.white : (offline ? c.ink3 : c.ink2)),
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeInOut,
+        builder: (context, color, _) => Icon(icon ?? deviceTypeIcon(deviceType), size: size * 0.5, color: color),
       ),
     );
     // Nothing to vouch for while the device is away
@@ -123,7 +99,14 @@ class BadgeHole extends CustomClipper<Path> {
   final double size;
   final double badge;
 
-  const BadgeHole({required this.size, required this.badge});
+  /// The gap around the badge, if not in proportion to it
+  final double? gap;
+
+  /// How far the badge sticks out of the tile, if not in proportion to it, and its size once it has grown ([badge] is what it is now)
+  final double? out;
+  final double? whole;
+
+  const BadgeHole({required this.size, required this.badge, this.gap, this.out, this.whole});
 
   /// How far the badge sticks out of the tile
   static double _out(double badge) => badge * 0.2;
@@ -138,8 +121,9 @@ class BadgeHole extends CustomClipper<Path> {
 
   @override
   Path getClip(Size tile) {
-    final center = Offset(size + _out(badge) - badge / 2, size + _out(badge) - badge / 2);
-    final gap = (badge * 0.12).clamp(1.5, 3.0);
+    final at = size + (out ?? _out(badge)) - (whole ?? badge) / 2;
+    final center = Offset(at, at);
+    final gap = this.gap ?? (badge * 0.12).clamp(1.5, 3.0);
     return Path.combine(
       PathOperation.difference,
       Path()..addRect((Offset.zero & tile).inflate(size)), // leaves the tile's shadow alone
@@ -148,7 +132,7 @@ class BadgeHole extends CustomClipper<Path> {
   }
 
   @override
-  bool shouldReclip(BadgeHole old) => old.size != size || old.badge != badge;
+  bool shouldReclip(BadgeHole old) => old.size != size || old.badge != badge || old.gap != gap || old.out != out || old.whole != whole;
 }
 
 /// An avatar whose check mark pops in when [checked] turns true.

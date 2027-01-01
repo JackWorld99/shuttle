@@ -1,6 +1,7 @@
 // Shuttle design theme ("warm"): warm off-white background + white cards + sans-serif type; the app icon's warm colors
 // (gold → vermilion → deep red) are used only for primary buttons, "my devices" avatars and a few accents.
 // No Material You dynamic color: the warm palette is the identity.
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 
@@ -74,9 +75,9 @@ class ShareMeColors extends ThemeExtension<ShareMeColors> {
   final Color glow1;
   final Color glow2;
 
-  /// Primary buttons: vertical gradient and the sheen along the top edge
+  /// Primary buttons: one clean red, a breath lighter at the top; white words on it have a contrast of about 4.5. No light edge and no
+  /// red shadow (they made it look like an old web button).
   final List<Color> buttonGradient;
-  final Color buttonSheen;
 
   const ShareMeColors({
     required this.bg,
@@ -117,7 +118,6 @@ class ShareMeColors extends ThemeExtension<ShareMeColors> {
     required this.glow1,
     required this.glow2,
     required this.buttonGradient,
-    required this.buttonSheen,
   });
 
   static const light = ShareMeColors(
@@ -144,7 +144,7 @@ class ShareMeColors extends ThemeExtension<ShareMeColors> {
     accentSoft: Color(0xFFFBE3D6),
     okSoft: Color(0xFFE2F2E8),
     okInk: Color(0xFF17703F),
-    snack: Color(0xFF1E1F22),
+    snack: Color(0xFF241C18),
     cardShadow: [
       BoxShadow(color: Color(0x0D16171A), blurRadius: 2, offset: Offset(0, 1)),
       BoxShadow(color: Color(0x2E7A3A14), blurRadius: 34, spreadRadius: -18, offset: Offset(0, 18)),
@@ -161,8 +161,7 @@ class ShareMeColors extends ThemeExtension<ShareMeColors> {
     bgBottom: Color(0xFFF4F1EA),
     glow1: Color(0x66F4A23F),
     glow2: Color(0x33E2582B),
-    buttonGradient: [Color(0xFFE0592C), Color(0xFFC63C1F), Color(0xFFB5301C)],
-    buttonSheen: Color(0x66FFFFFF),
+    buttonGradient: [Color(0xFFE04A22), Color(0xFFCF3B17)],
   );
 
   static const dark = ShareMeColors(
@@ -206,8 +205,7 @@ class ShareMeColors extends ThemeExtension<ShareMeColors> {
     bgBottom: Color(0xFF0B0908),
     glow1: Color(0x66F2783C),
     glow2: Color(0x45C0301F),
-    buttonGradient: [Color(0xFFDD5A2E), Color(0xFFC23D21), Color(0xFFAF2E1C)],
-    buttonSheen: Color(0x5CFFFFFF),
+    buttonGradient: [Color(0xFFE04A22), Color(0xFFCF3B17)],
   );
 
   @override
@@ -256,7 +254,6 @@ class ShareMeColors extends ThemeExtension<ShareMeColors> {
       glow1: l(glow1, other.glow1),
       glow2: l(glow2, other.glow2),
       buttonGradient: [for (var i = 0; i < buttonGradient.length; i++) l(buttonGradient[i], other.buttonGradient[i])],
-      buttonSheen: l(buttonSheen, other.buttonSheen),
     );
   }
 }
@@ -272,8 +269,14 @@ class ShareMeGradients {
     stops: [0, 0.45, 1],
   );
 
-  /// Warm drop shadow under primary buttons and avatars
+  /// Warm drop shadow under avatars
   static const glow = Color(0xFFBF2E1E);
+
+  /// The round send button. It carries no words, only a large arrow, and is a little brighter than the other primary buttons.
+  static const shutter = [Color(0xFFEB5229), Color(0xFFDD3F1A)];
+
+  /// Its ring, and the mark on photos that are picked
+  static const go = Color(0xFFE2451E);
 }
 
 /// Card: white (slightly warm) in light mode, dark glass in dark mode; hairline edge, rounded corners, soft shadow. Used for grouped
@@ -511,6 +514,16 @@ ThemeData buildShareMeTheme(Brightness brightness, {String? sansFamily}) {
     textTheme: textTheme,
     // Same density on phone and desktop (as LocalSend does)
     visualDensity: VisualDensity.standard,
+    // A page slides over the other one. In Android's own transition both show through each other.
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.windows: ZoomPageTransitionsBuilder(),
+        TargetPlatform.linux: ZoomPageTransitionsBuilder(),
+      },
+    ),
     extensions: [c],
     iconTheme: IconThemeData(color: c.ink, size: ShareMeSize.icon),
     dividerTheme: DividerThemeData(color: c.line, thickness: 1, space: 1),
@@ -558,8 +571,8 @@ ThemeData buildShareMeTheme(Brightness brightness, {String? sansFamily}) {
       selectedLabelTextStyle: ShareMeText.labelSm.copyWith(fontFamily: sansFamily, color: c.ink, fontWeight: FontWeight.w700),
       unselectedLabelTextStyle: ShareMeText.labelSm.copyWith(fontFamily: sansFamily, color: c.ink2),
     ),
-    // Primary button: the icon's warm gradient + a warm drop shadow (one per screen).
-    // The gradient is painted by backgroundBuilder; when disabled it falls back to the tonal background.
+    // Primary button (one per screen), in the same red as the round send button of the phone.
+    // It is painted by backgroundBuilder; when disabled it falls back to the tonal background.
     filledButtonTheme: FilledButtonThemeData(
       style:
           FilledButton.styleFrom(
@@ -573,7 +586,7 @@ ThemeData buildShareMeTheme(Brightness brightness, {String? sansFamily}) {
             textStyle: ShareMeText.labelPrimary.copyWith(fontFamily: sansFamily),
             padding: const EdgeInsets.symmetric(horizontal: 24),
           ).copyWith(
-            // Vertical warm gradient, a fine light along the top edge and a warm drop shadow; gives way a little when pressed
+            // Gives way a little when pressed
             backgroundBuilder: (context, states, child) =>
                 states.contains(WidgetState.disabled) ? child ?? const SizedBox.shrink() : _PrimaryFill(colors: c, states: states, child: child),
           ),
@@ -586,15 +599,14 @@ ThemeData buildShareMeTheme(Brightness brightness, {String? sansFamily}) {
         foregroundColor: c.ink,
         disabledBackgroundColor: c.tonal,
         disabledForegroundColor: c.ink3,
-        elevation: dark ? 0 : 1.5,
-        shadowColor: const Color(0x667A3A14),
         surfaceTintColor: Colors.transparent,
         side: BorderSide(color: c.buttonEdge),
         minimumSize: const Size(64, ShareMeSize.buttonHSm),
         shape: buttonShape,
         textStyle: ShareMeText.label.copyWith(fontFamily: sansFamily),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      ),
+        // Flat, also under the pointer: a shadow this close looks like a key that sticks out
+      ).copyWith(elevation: const WidgetStatePropertyAll(0)),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
@@ -726,16 +738,8 @@ class _PrimaryFill extends StatelessWidget {
       child: AnimatedContainer(
         duration: ShareMeMotion.press,
         decoration: BoxDecoration(
-          gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: colors.buttonGradient, stops: const [0, 0.6, 1]),
+          gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: colors.buttonGradient),
           borderRadius: radius,
-          boxShadow: [
-            BoxShadow(
-              color: ShareMeGradients.glow.withValues(alpha: pressed ? 0.25 : 0.42),
-              blurRadius: pressed ? 14 : 24,
-              spreadRadius: -10,
-              offset: Offset(0, pressed ? 6 : 13),
-            ),
-          ],
         ),
         child: ClipRRect(
           borderRadius: radius,
@@ -753,7 +757,6 @@ class _PrimaryFill extends StatelessWidget {
                       : const Color(0x00FFFFFF),
                 ),
               ),
-              Positioned.fill(child: CustomPaint(painter: _TopLight(colors.buttonSheen))),
               child ?? const SizedBox.shrink(),
             ],
           ),
@@ -761,31 +764,4 @@ class _PrimaryFill extends StatelessWidget {
       ),
     );
   }
-}
-
-/// A one-pixel light along the upper edge that fades out around the corners.
-class _TopLight extends CustomPainter {
-  final Color color;
-
-  const _TopLight(this.color);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final shape = RRect.fromRectAndRadius((Offset.zero & size).deflate(0.5), const Radius.circular(ShareMeSize.radiusButton - 0.5));
-    canvas.drawRRect(
-      shape,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [color, color.withValues(alpha: 0)],
-          stops: const [0, 0.45],
-        ).createShader(Offset.zero & size),
-    );
-  }
-
-  @override
-  bool shouldRepaint(_TopLight old) => old.color != color;
 }

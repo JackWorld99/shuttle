@@ -17,6 +17,7 @@ import 'package:localsend_isolates/model/dto/multicast_dto.dart';
 import 'package:localsend_isolates/rust/api/server.dart' show WebI18n, WebMode, WebParams;
 import 'package:localsend_isolates/util/rust.dart';
 import 'package:logging/logging.dart';
+import 'package:meta/meta.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
 final _logger = Logger('Server');
@@ -75,6 +76,14 @@ class ServerService extends Notifier<ServerState?> {
 
   StreamSubscription<HttpServerEvent>? _subscription;
 
+  /// Shuttle: how long to wait before a start that failed is tried again
+  @visibleForTesting
+  static var retryDelay = const Duration(seconds: 10);
+  Timer? _retry;
+
+  /// The start from the settings that is under way
+  Future<ServerState?>? _starting;
+
   ServerService();
 
   @override
@@ -99,7 +108,17 @@ class ServerService extends Notifier<ServerState?> {
   }
 
   /// Starts the server from user settings.
-  Future<ServerState?> startServerFromSettings() async {
+  Future<ServerState?> startServerFromSettings() => _starting ??= _startFromSettings().whenComplete(() => _starting = null);
+
+  /// Shuttle: a failed start is tried again until the server runs or is turned off. Usually its port is taken, and any program's
+  /// outgoing connection can do that: Windows gives them a port from 49152 on, and 53317 is one of those (localsend/localsend#125).
+  /// If that happened when the PC started, it stayed offline until somebody opened the window and turned receiving on.
+  void _startLater() {
+    _retry?.cancel();
+    _retry = Timer(retryDelay, () => startServerFromSettings().then<void>((_) {}, onError: (_) {})); // failing again leads here again
+  }
+
+  Future<ServerState?> _startFromSettings() async {
     final settings = ref.read(settingsProvider);
     return startServer(
       alias: settings.alias,
@@ -208,9 +227,11 @@ class ServerService extends Notifier<ServerState?> {
       await subscription.cancel();
       _syncServerState(alias: alias, port: port, https: https, serverRunning: false, download: false);
       _logger.warning('Failed to start server', e);
+      _startLater();
       rethrow;
     }
 
+    _retry?.cancel();
     _subscription = subscription;
 
     final newServerState = ServerState(
@@ -228,6 +249,7 @@ class ServerService extends Notifier<ServerState?> {
 
   Future<void> stopServer() async {
     _logger.info('Stopping server...');
+    _retry?.cancel();
     await _subscription?.cancel();
     _subscription = null;
     await ref.redux(parentIsolateProvider).dispatchAsync(IsolateHttpServerStopAction());
@@ -276,6 +298,11 @@ class ServerService extends Notifier<ServerState?> {
   /// Clears the session.
   void closeSession() {
     _receiveController.closeSession();
+  }
+
+  /// Shuttle: its sender is gone; others can send again
+  void giveUpSession() {
+    _receiveController.giveUpSession();
   }
 
   /// Restarts the server with web download (the download API) enabled for [files].

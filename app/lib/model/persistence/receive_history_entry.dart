@@ -36,6 +36,10 @@ class ReceiveHistoryEntry with ReceiveHistoryEntryMappable {
   /// Null for older entries (grouped by guessing from sender + close timestamps).
   final String? batchId;
 
+  /// Shuttle: the photo or video in the gallery (a content URI), if [savedToGallery]. The gallery may have numbered its name.
+  /// Null for older entries, which are looked up by name.
+  final String? galleryUri;
+
   const ReceiveHistoryEntry({
     required this.id,
     required this.fileName,
@@ -49,6 +53,7 @@ class ReceiveHistoryEntry with ReceiveHistoryEntryMappable {
     this.senderFingerprint,
     this.checksumVerified,
     this.batchId,
+    this.galleryUri,
   });
 
   /// Format string using the system date and time format.

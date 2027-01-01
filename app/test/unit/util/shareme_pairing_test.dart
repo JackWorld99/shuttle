@@ -518,7 +518,8 @@ void main() {
     });
 
     test('add-device page: a request nobody asks about any more goes away', () async {
-      final (host, _) = await _startHost(nearbyRequestIdle: const Duration(milliseconds: 150));
+      // Real time: long enough that a busy PC, which stops for a moment, doesn't count as "nobody asks any more"
+      final (host, _) = await _startHost(nearbyRequestIdle: const Duration(seconds: 1));
       addTearDown(host.close);
       var asked = false;
       var closed = false;
@@ -527,7 +528,7 @@ void main() {
         _fails(PairFailure.rejectedHere),
       );
       await _until(() => asked);
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
       expect(host.state.value.request, isNotNull, reason: 'the request stays while the other side keeps asking');
       closed = true; // that computer closed its pairing page
       await gone;

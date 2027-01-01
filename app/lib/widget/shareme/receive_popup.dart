@@ -12,7 +12,6 @@ import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/receive_page.dart' show ReceivePageVm;
 import 'package:localsend_app/pages/shareme_receive_page.dart';
 import 'package:localsend_app/pages/shareme_receive_progress_page.dart';
-import 'package:localsend_app/provider/animation_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
@@ -21,9 +20,7 @@ import 'package:localsend_app/provider/selection/selected_receiving_files_provid
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/native/open_file.dart';
 import 'package:localsend_app/util/native/open_folder.dart';
-import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/native/tray_helper.dart';
-import 'package:localsend_app/util/native/win_window.dart';
 import 'package:localsend_app/util/shareme_file_safety.dart';
 import 'package:localsend_app/util/shareme_format.dart';
 import 'package:localsend_app/util/shareme_sender_identity.dart';
@@ -31,256 +28,14 @@ import 'package:localsend_app/widget/shareme/ambient.dart';
 import 'package:localsend_app/widget/shareme/device_avatar.dart';
 import 'package:localsend_app/widget/shareme/film_strip.dart';
 import 'package:localsend_app/widget/shareme/motion.dart';
+import 'package:localsend_app/widget/shareme/popup_window.dart';
 import 'package:localsend_app/widget/shareme/progress_bar.dart';
 import 'package:localsend_app/widget/shareme/transfer_stage.dart';
 import 'package:localsend_isolates/model/file_status.dart';
 import 'package:localsend_isolates/model/session_status.dart';
-import 'package:logging/logging.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
-import 'package:window_manager/window_manager.dart';
-
-final _logger = Logger('SmPopup');
-
-/// Shuttle desktop receive popup in the bottom-right corner.
-///
-/// As the design suggests, no extra window is opened; the **main window temporarily becomes the popup**: 380 wide, no title bar,
-/// always on top, in the bottom-right corner of the screen (12 above the taskbar). After done / declined / "decide later" the window
-/// gets back its original size, position and state (hidden to the tray or minimized).
-///
-/// Used only while the main window is out of sight (in the tray or minimized); otherwise the full receive page is used as before.
-/// Windows only for now (the design only covers Windows).
-class SmPopupWindow {
-  SmPopupWindow._();
-
-  static bool active = false;
-
-  /// Final state saved by receive_controller when an automatic receive finishes, before the session is closed.
-  /// The popup's "done" view relies on it: the state recorded on UI rebuilds alone misses the last file
-  /// (2 files sent showed "Received 1 item").
-  static (ReceiveSessionState, Map<String, FileStatus>)? finalSnapshot;
-
-  /// On screen. False while it's being set up, out of sight
-  static final shown = ValueNotifier(true);
-
-  static WinWindow? _window;
-
-  // The window as it was before
-  static WinPlacement? _placement;
-  static WinRect? _bounds;
-  static bool _alwaysOnTop = false;
-
-  /// Set by the popup page to handle tray icon clicks (switch back to the normal window and show the full receive page)
-  static Future<void> Function()? _expandHandler;
-
-  /// Closing the window (Alt+F4) acts like Esc: "decide later"
-  static Future<void> Function()? _laterHandler;
-
-  /// Set by the popup page: makes way for something that needs the normal window
-  static Future<void> Function()? _makeWayHandler;
-
-  /// Set by the popup page: it is about to be replaced and must not close the window any more
-  static VoidCallback? _retireHandler;
-
-  /// The window is becoming the popup
-  static Future<void>? _entering;
-
-  /// The popup is being left; a new transfer waits until the window is back in its previous state
-  static Future<void>? _leaving;
-
-  /// Windows lets a window that is closed or minimized fade out; only then it gets its normal shape back, unseen
-  static const _fadeOut = Duration(milliseconds: 250);
-
-  static const _minimalSize = Size(400, 500); // same as window_dimensions_provider
-  static const width = 380.0;
-
-  /// One height for every state: the window never jumps while files arrive. Larger system text makes the first row taller.
-  static double get height => (212 + textRoom(WidgetsBinding.instance.platformDispatcher.textScaleFactor)).ceilToDouble();
-
-  /// Extra height of the first row for larger system text (its two lines are 41 tall at the normal size)
-  static double textRoom(double textScale) => 41 * (textScale.clamp(1.0, _maxTextScale) - 1);
-
-  static const _maxTextScale = 1.6;
-
-  /// Main window in the tray or minimized, or still showing the popup of the transfer before → use the popup
-  static Future<bool> shouldUse() async {
-    if (!checkPlatform([TargetPlatform.windows])) return false;
-    await _leaving;
-    if (active) return true;
-    try {
-      return await windowManager.isMinimized() || !(await windowManager.isVisible());
-    } catch (e) {
-      _logger.warning('Could not read window state', e);
-      return false;
-    }
-  }
-
-  /// Shows the popup for a request ([vm]) or an automatic receive. It replaces one that is still open (the previous "Received"), whose
-  /// timer would otherwise close the window under the new one.
-  static Future<void> open(ViewProvider<ReceivePageVm>? vm) async {
-    final window = await WinWindow.main();
-    // Routerino.context is the global navigator context (LocalSend uses it the same way elsewhere)
-    // ignore: use_build_context_synchronously
-    final navigator = Navigator.of(Routerino.context);
-    final route = PageRouteBuilder<void>(
-      settings: const RouteSettings(name: 'SmReceivePopupPage'),
-      requestFocus: false,
-      transitionDuration: Duration.zero,
-      reverseTransitionDuration: Duration.zero,
-      pageBuilder: (_, _, _) => SmReceivePopupPage(vm: vm),
-    );
-    Future<void> show() async {
-      finalSnapshot = null;
-      if (active) {
-        _retireHandler?.call();
-        navigator.popUntil((r) => r.settings.name == 'SmReceivePopupPage' || r.isFirst);
-        unawaited(navigator.pushReplacement(route));
-        await _askedForFocus();
-        window?.showInactive(); // it may have been minimized
-        await WinWindow.drawn();
-      } else {
-        unawaited(navigator.push(route));
-        await _enter(window);
-      }
-    }
-
-    await (window == null ? show() : window.quietly(show));
-  }
-
-  /// Flutter asks for the keyboard right after a change of pages. If that happens while a minimized window is being restored, Windows
-  /// grants it, whatever the window says; before, it doesn't.
-  static Future<void> _askedForFocus() => Future<void>.delayed(Duration.zero);
-
-  /// Back to the normal window, if the popup is open (it is only open after its transfer is over: there is one transfer at a time)
-  static Future<void> makeWay() async {
-    await _entering;
-    await _leaving;
-    if (!active) return;
-    final handler = _makeWayHandler;
-    await (handler != null ? handler() : exit(showMain: true));
-  }
-
-  static Future<void> _enter(WinWindow? window) async {
-    active = true;
-    shown.value = false;
-    final entering = Completer<void>();
-    _entering = entering.future;
-    try {
-      _window = window;
-      if (window == null) throw StateError('No window');
-      await window.behindCloak(() async {
-        _placement = window.placement;
-        _alwaysOnTop = window.alwaysOnTop;
-        await _askedForFocus();
-        window.showInactive();
-        _bounds = window.bounds;
-        await windowManager.setMinimumSize(const Size(width, 160));
-        await windowManager.setTitleBarStyle(TitleBarStyle.hidden, windowButtonVisibility: false);
-        await windowManager.setResizable(false);
-        window.setAlwaysOnTop(true);
-        window.moveToCorner(Size(width, height), margin: 12);
-        // Hidden in the tray, the app runs without animations (hideToTray); the popup is on screen
-        RefenaScope.defaultRef.notifier(sleepProvider).setState((_) => false);
-      });
-    } catch (e) {
-      _logger.warning('Could not enter popup mode', e);
-      await showFromTray(); // the request must be seen
-    } finally {
-      shown.value = true;
-      _entering = null;
-      entering.complete();
-    }
-  }
-
-  /// Leaves popup mode. [showMain] = switch to the normal window and show it; otherwise return to the previous state (tray or minimized).
-  /// The popup is out of sight as soon as this is called, so the pages beneath it can be changed right after.
-  static Future<void> exit({required bool showMain}) async {
-    if (!active) return;
-    final leavingAlready = _leaving;
-    if (leavingAlready != null) {
-      await leavingAlready;
-      if (showMain) await showFromTray();
-      return;
-    }
-    final leaving = Completer<void>();
-    _leaving = leaving.future;
-    try {
-      if (_entering != null) await _entering;
-      final window = _window;
-      final placement = _placement;
-      final bounds = _bounds;
-      if (window == null || placement == null || bounds == null) {
-        await _normalShape();
-        active = false;
-        await (showMain ? showFromTray() : hideToTray());
-      } else if (showMain) {
-        await window.behindCloak(() async {
-          await _normalShape();
-          window.setAlwaysOnTop(_alwaysOnTop);
-          window.moveTo(bounds);
-          if (placement.maximized) await windowManager.maximize();
-          active = false;
-          await showFromTray();
-        });
-        await windowManager.focus();
-      } else {
-        await window.quietly(() async {
-          if (placement.minimized) {
-            window.minimizeInactive();
-          } else {
-            window.hide();
-            await hideToTray();
-          }
-          await Future<void>.delayed(_fadeOut);
-          await _normalShape();
-          window.setAlwaysOnTop(_alwaysOnTop);
-          if (placement.minimized) {
-            window.setMinimizedPlacement(placement);
-          } else {
-            window.moveTo(bounds);
-            if (placement.maximized) maximizeOnceShown();
-          }
-        });
-      }
-    } catch (e) {
-      _logger.warning('Could not leave popup mode', e);
-    } finally {
-      active = false;
-      _leaving = null;
-      leaving.complete();
-    }
-  }
-
-  static Future<void> _normalShape() async {
-    await windowManager.setTitleBarStyle(TitleBarStyle.normal);
-    await windowManager.setResizable(true);
-    await windowManager.setMinimumSize(_minimalSize);
-  }
-
-  /// The popup was closed (called by WindowWatcher): treated as "decide later". Popup mode always ends, whatever page is in the window.
-  static Future<bool> closeRequested() async {
-    await _entering;
-    if (_leaving != null) {
-      await _leaving;
-      return true;
-    }
-    if (!active) return false;
-    final handler = _laterHandler;
-    await (handler != null ? handler() : exit(showMain: false));
-    return true;
-  }
-
-  /// The tray icon was clicked (called by TrayWatcher), or the app was started a second time
-  static Future<bool> expandFromTray() async {
-    await _entering;
-    await _leaving;
-    if (!active) return false;
-    final handler = _expandHandler;
-    await (handler != null ? handler() : exit(showMain: true));
-    return true;
-  }
-}
 
 /// In place at once, while the window is out of sight. Going away again, the page fades like any other.
 class _AtOnce extends RouterinoTransition {
@@ -295,7 +50,8 @@ class _AtOnce extends RouterinoTransition {
   );
 }
 
-/// Popup content: request → progress → done, switched in place.
+/// The popup for devices that ask first: request → progress → done, switched in place. (What my own devices send shows as itself:
+/// arrival_popup.dart.)
 class SmReceivePopupPage extends StatefulWidget {
   /// Passed in by receive_controller for a file request; needed to switch to the full receive page on "decide later" or a tray click.
   /// Null for an automatic receive (files from my devices are accepted directly).
@@ -303,11 +59,38 @@ class SmReceivePopupPage extends StatefulWidget {
 
   const SmReceivePopupPage({this.vm, super.key});
 
+  static const routeName = 'SmReceivePopupPage';
+
+  /// Shows it for a request ([vm]) or an automatic receive
+  static Future<void> open(ViewProvider<ReceivePageVm>? vm) {
+    finalSnapshot = null;
+    return SmPopupWindow.show(
+      SmReceivePopupPage(vm: vm),
+      name: routeName,
+      size: Size(width, height),
+      slides: true,
+    );
+  }
+
+  /// Final state saved by receive_controller when an automatic receive finishes, before the session is closed.
+  /// The "done" view relies on it: the state recorded on UI rebuilds alone misses the last file (2 files sent showed "Received 1 item").
+  static (ReceiveSessionState, Map<String, FileStatus>)? finalSnapshot;
+
+  static const width = 380.0;
+
+  /// One height for every state: the window never jumps while files arrive. Larger system text makes the first row taller.
+  static double get height => (212 + textRoom(WidgetsBinding.instance.platformDispatcher.textScaleFactor)).ceilToDouble();
+
+  /// Extra height of the first row for larger system text (its two lines are 41 tall at the normal size)
+  static double textRoom(double textScale) => 41 * (textScale.clamp(1.0, _maxTextScale) - 1);
+
+  static const _maxTextScale = 1.6;
+
   @override
   State<SmReceivePopupPage> createState() => _SmReceivePopupPageState();
 }
 
-class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
+class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena implements SmPopupPage {
   // After an automatic receive, receive_controller closes the session, so the done state is shown from this snapshot
   ReceiveSessionState? _last;
   Map<String, FileStatus> _lastStatuses = {};
@@ -331,10 +114,7 @@ class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
   @override
   void initState() {
     super.initState();
-    SmPopupWindow._expandHandler = _expand;
-    SmPopupWindow._laterHandler = _later;
-    SmPopupWindow._makeWayHandler = _makeWay;
-    SmPopupWindow._retireHandler = _retire;
+    SmPopupWindow.attach(this);
     _lifecycle = AppLifecycleListener(onResume: _focus.requestFocus);
     _tick = Timer.periodic(const Duration(milliseconds: 500), (_) {
       if (!mounted) return;
@@ -355,14 +135,8 @@ class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
 
   @override
   void dispose() {
-    if (SmPopupWindow._expandHandler == _expand) {
-      SmPopupWindow._expandHandler = null;
-      SmPopupWindow._laterHandler = null;
-      SmPopupWindow._makeWayHandler = null;
-      SmPopupWindow._retireHandler = null;
-      // Something else took this page away: no other page may be left in the popup
-      if (!_closing) Timer.run(() => unawaited(SmPopupWindow.exit(showMain: false)));
-    }
+    // Something else took this page away: no other page may be left in the popup
+    if (SmPopupWindow.detach(this) && !_closing) Timer.run(() => unawaited(SmPopupWindow.exit(showMain: false)));
     _tick?.cancel();
     _autoClose?.cancel();
     _fillTimer?.cancel();
@@ -414,18 +188,24 @@ class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
     if (session != null && session.status != SessionStatus.waiting && session.status != SessionStatus.sending) {
       ref.notifier(serverProvider).closeSession();
     }
-    final left = SmPopupWindow.exit(showMain: false);
-    unawaited(Routerino.context.pushRootImmediately(() => const HomePage(initialTab: HomeTab.transfer, appStart: false)));
-    await left;
+    await SmPopupWindow.exit(
+      showMain: false,
+      unseen: () => unawaited(Routerino.context.pushRootImmediately(() => const HomePage(initialTab: HomeTab.transfer, appStart: false))),
+    );
   }
 
-  void _retire() {
+  @override
+  bool get needed => true;
+
+  @override
+  void retire() {
     _closing = true;
     _autoClose?.cancel();
   }
 
   /// Esc: "decide later" — don't decline, just hide the popup; opening from the tray later shows the full receive page
-  Future<void> _later() async {
+  @override
+  Future<void> later() async {
     final session = ref.read(serverProvider)?.session;
     if (session == null || session.status != SessionStatus.waiting) {
       await _finish();
@@ -433,17 +213,20 @@ class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
     }
     if (_closing) return;
     _closing = true;
-    final left = SmPopupWindow.exit(showMain: false);
-    final vm = widget.vm;
-    if (vm != null) {
-      unawaited(Routerino.context.pushReplacement(() => SmReceivePage(vm), transition: const _AtOnce()));
-    }
+    final left = SmPopupWindow.exit(
+      showMain: false,
+      unseen: () {
+        final vm = widget.vm;
+        if (vm != null) unawaited(Routerino.context.pushReplacement(() => SmReceivePage(vm), transition: const _AtOnce()));
+      },
+    );
     await setTrayReminder(true); // the request is still pending: add a reminder dot to the tray icon
     await left;
   }
 
   /// Tray icon clicked: switch to the normal window and the full page
-  Future<void> _expand() async {
+  @override
+  Future<void> expand() async {
     if (_closing) return;
     _closing = true;
     _autoClose?.cancel();
@@ -461,7 +244,8 @@ class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
   }
 
   /// A text arrived: the normal window, with the home page
-  Future<void> _makeWay() async {
+  @override
+  Future<void> makeWay() async {
     if (_closing) return;
     _closing = true;
     _autoClose?.cancel();
@@ -482,8 +266,13 @@ class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
     });
   }
 
+  /// What was shown last. While the popup leaves, it stays as it was, whatever the answer changed.
+  Widget? _before;
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _closing ? _before ?? _build(context) : _before = _build(context);
+
+  Widget _build(BuildContext context) {
     final c = context.sm;
     final live = context.watch(serverProvider)?.session;
     final transfers = context.watch(fileTransferProvider);
@@ -491,7 +280,7 @@ class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
       _last = live;
       _lastStatuses = {for (final f in live.files.values) f.file.id: transfers.getStatus(sessionId: live.sessionId, fileId: f.file.id)};
     }
-    final snapshot = SmPopupWindow.finalSnapshot;
+    final snapshot = SmReceivePopupPage.finalSnapshot;
     if (live == null && snapshot != null) {
       _last = snapshot.$1;
       _lastStatuses = snapshot.$2;
@@ -524,14 +313,14 @@ class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) unawaited(_later());
+        if (!didPop) unawaited(later());
       },
       child: MediaQuery.withClampedTextScaling(
-        maxScaleFactor: SmPopupWindow._maxTextScale,
+        maxScaleFactor: SmReceivePopupPage._maxTextScale,
         child: Scaffold(
           backgroundColor: c.sheet,
           body: CallbackShortcuts(
-            bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => unawaited(_later())},
+            bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => unawaited(later())},
             child: Focus(
               focusNode: _focus,
               child: MouseRegion(
@@ -547,7 +336,7 @@ class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
                     radius: 0.72,
                     child: session == null
                         ? const SizedBox.expand()
-                        : _Enter(
+                        : SmPopupEnter(
                             child: _Body(
                               session: session,
                               phase: filling ? _Phase.progress : phase,
@@ -559,7 +348,7 @@ class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
                               speed: _speed,
                               onAccept: _accept,
                               onDecline: _decline,
-                              onLater: _later,
+                              onLater: later,
                               onCancel: _cancel,
                               onClose: _finish,
                               onAdd: () => _add(session),
@@ -590,31 +379,6 @@ class _SmReceivePopupPageState extends State<SmReceivePopupPage> with Refena {
 // ───────────────────────── Content ─────────────────────────
 
 enum _Phase { request, progress, done, stopped }
-
-/// The content glides in from the right, the edge the popup comes from.
-class _Enter extends StatelessWidget {
-  final Widget child;
-
-  const _Enter({required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: SmPopupWindow.shown,
-      child: child,
-      builder: (context, shown, child) => TweenAnimationBuilder<double>(
-        tween: Tween(begin: 0, end: shown ? 1 : 0),
-        duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 380),
-        curve: Curves.easeOutCubic,
-        child: child,
-        builder: (context, v, child) => Opacity(
-          opacity: v,
-          child: Transform.translate(offset: Offset(28 * (1 - v), 0), child: child),
-        ),
-      ),
-    );
-  }
-}
 
 /// Three rows that stay where they are in every state: the device and one line of text, the files as a strip of tiles that turn into
 /// pictures as they arrive, and at most two buttons.
@@ -673,7 +437,7 @@ class _Body extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       child: Column(
         children: [
-          SizedBox(height: 44 + SmPopupWindow.textRoom(MediaQuery.textScalerOf(context).scale(1)), child: _device(context, files, done)),
+          SizedBox(height: 44 + SmReceivePopupPage.textRoom(MediaQuery.textScalerOf(context).scale(1)), child: _device(context, files, done)),
           _gap,
           SizedBox(
             height: 60,

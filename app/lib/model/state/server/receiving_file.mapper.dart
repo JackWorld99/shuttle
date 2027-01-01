@@ -38,6 +38,12 @@ class ReceivingFileMapper extends ClassMapperBase<ReceivingFile> {
     'savedToGallery',
     _$savedToGallery,
   );
+  static String? _$galleryUri(ReceivingFile v) => v.galleryUri;
+  static const Field<ReceivingFile, String> _f$galleryUri = Field(
+    'galleryUri',
+    _$galleryUri,
+    opt: true,
+  );
   static String? _$errorMessage(ReceivingFile v) => v.errorMessage;
   static const Field<ReceivingFile, String> _f$errorMessage = Field(
     'errorMessage',
@@ -51,6 +57,7 @@ class ReceivingFileMapper extends ClassMapperBase<ReceivingFile> {
     #desiredName: _f$desiredName,
     #path: _f$path,
     #savedToGallery: _f$savedToGallery,
+    #galleryUri: _f$galleryUri,
     #errorMessage: _f$errorMessage,
   };
 
@@ -61,6 +68,7 @@ class ReceivingFileMapper extends ClassMapperBase<ReceivingFile> {
       desiredName: data.dec(_f$desiredName),
       path: data.dec(_f$path),
       savedToGallery: data.dec(_f$savedToGallery),
+      galleryUri: data.dec(_f$galleryUri),
       errorMessage: data.dec(_f$errorMessage),
     );
   }
@@ -133,6 +141,7 @@ abstract class ReceivingFileCopyWith<$R, $In extends ReceivingFile, $Out>
     String? desiredName,
     String? path,
     bool? savedToGallery,
+    String? galleryUri,
     String? errorMessage,
   });
   ReceivingFileCopyWith<$R2, $In, $Out2> $chain<$R2, $Out2>(Then<$Out2, $R2> t);
@@ -153,6 +162,7 @@ class _ReceivingFileCopyWithImpl<$R, $Out>
     Object? desiredName = $none,
     Object? path = $none,
     bool? savedToGallery,
+    Object? galleryUri = $none,
     Object? errorMessage = $none,
   }) => $apply(
     FieldCopyWithData({
@@ -161,6 +171,7 @@ class _ReceivingFileCopyWithImpl<$R, $Out>
       if (desiredName != $none) #desiredName: desiredName,
       if (path != $none) #path: path,
       if (savedToGallery != null) #savedToGallery: savedToGallery,
+      if (galleryUri != $none) #galleryUri: galleryUri,
       if (errorMessage != $none) #errorMessage: errorMessage,
     }),
   );
@@ -171,6 +182,7 @@ class _ReceivingFileCopyWithImpl<$R, $Out>
     desiredName: data.get(#desiredName, or: $value.desiredName),
     path: data.get(#path, or: $value.path),
     savedToGallery: data.get(#savedToGallery, or: $value.savedToGallery),
+    galleryUri: data.get(#galleryUri, or: $value.galleryUri),
     errorMessage: data.get(#errorMessage, or: $value.errorMessage),
   );
 

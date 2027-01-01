@@ -34,6 +34,7 @@ import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/device_info_helper.dart';
 import 'package:localsend_app/util/native/macos_channel.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/util/native/shareme_gallery.dart';
 import 'package:localsend_app/util/native/tray_helper.dart';
 import 'package:localsend_app/util/notification_strings.dart';
 import 'package:localsend_app/util/shareme_diagnostics.dart';
@@ -68,6 +69,7 @@ Future<RefenaContainer> preInit(List<String> args) async {
 
   initLogger(args.contains('-v') || args.contains('--verbose') ? Level.ALL : Level.INFO);
   bufferEarlyDiagnostics(); // Shuttle: so settings-file recovery events reach the diagnostics log (shareme_diagnostics.dart)
+  if (checkPlatform([TargetPlatform.android])) PhoneGallery.readAhead(); // Shuttle: the home screen opens with the newest photo
 
   if (checkPlatform([TargetPlatform.linux])) {
     try {

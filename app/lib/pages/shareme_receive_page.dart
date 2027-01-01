@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:localsend_app/config/shareme_theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/pages/receive_page.dart' show ReceivePageVm;
-import 'package:localsend_app/pages/web_share_page.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/paired_devices_provider.dart';
@@ -20,7 +19,6 @@ import 'package:localsend_app/widget/shareme/sm_sheets.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/model/session_status.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:refena_flutter/addons.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
 /// Shuttle: the "incoming request" page. Only used for file requests; text and links are handled separately (snackbar or
@@ -51,7 +49,7 @@ class _SmReceivePageState extends State<SmReceivePage> {
     if (vm.status == null && _last != null) {
       // The request is gone (declined, answered elsewhere, replaced by another one): so is this page
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) closeOwnPage(this.context, () => this.context.global.dispatch(NavigateAction.popUntil<WebSharePage>()));
+        if (mounted) closeOwnPage(this.context);
       });
       return IgnorePointer(child: _last);
     }
@@ -64,12 +62,12 @@ class _SmReceivePageState extends State<SmReceivePage> {
 
     void decline() {
       vm.onDecline();
-      context.global.dispatch(NavigateAction.popUntil<WebSharePage>()); // as in LocalSend: back to WebSharePage if receiving via link, else home
+      closeOwnPage(this.context);
     }
 
     void close() {
       vm.onClose();
-      context.global.dispatch(NavigateAction.popUntil<WebSharePage>()); // as in LocalSend: back to WebSharePage if receiving via link, else home
+      closeOwnPage(this.context);
     }
 
     final canceled = vm.status == SessionStatus.canceledBySender;
@@ -85,6 +83,7 @@ class _SmReceivePageState extends State<SmReceivePage> {
         if (didPop && canceled) vm.onClose();
       },
       child: SmScaffold(
+        noticeBottom: BottomActions.noticeBottom,
         body: SafeArea(
           child: SmMaxWidth(
             maxWidth: 480,

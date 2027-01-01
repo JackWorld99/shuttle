@@ -49,6 +49,13 @@ void main() {
     verify(persistenceService.setReceiveHistory([entry]));
   });
 
+  test('Should keep the place in the gallery, and read entries from before without one', () {
+    final entry = _createEntry('1').copyWith(timestamp: DateTime.utc(2026), galleryUri: 'content://media/external/images/media/7');
+    final json = entry.toJson();
+    expect(ReceiveHistoryEntry.fromJson(json), entry);
+    expect(ReceiveHistoryEntry.fromJson({...json}..remove('galleryUri')), entry.copyWith(galleryUri: null));
+  });
+
   test('Should not add an entry if disabled', () async {
     when(persistenceService.isSaveToHistory()).thenReturn(false);
 

@@ -5,7 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/config/shareme_theme.dart';
 import 'package:localsend_app/gen/assets.gen.dart';
+import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/widget/shareme/notice.dart';
 import 'package:logging/logging.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 final _logger = Logger('SmAmbient');
 
@@ -75,20 +78,63 @@ class SmScaffold extends StatelessWidget {
   final Widget? floatingActionButton;
   final bool? resizeToAvoidBottomInset;
 
-  const SmScaffold({this.appBar, this.body, this.bottomNavigationBar, this.floatingActionButton, this.resizeToAvoidBottomInset, super.key});
+  /// Buttons in the lower part of the [body] stay free of notices, which appear this far from its edge
+  final double? noticeBottom;
+
+  const SmScaffold({
+    this.appBar,
+    this.body,
+    this.bottomNavigationBar,
+    this.floatingActionButton,
+    this.resizeToAvoidBottomInset,
+    this.noticeBottom,
+    super.key,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final page = Scaffold(
+      backgroundColor: Colors.transparent,
+      appBar: appBar,
+      body: body,
+      bottomNavigationBar: bottomNavigationBar,
+      floatingActionButton: floatingActionButton,
+      resizeToAvoidBottomInset: resizeToAvoidBottomInset,
+    );
+    final noticeBottom = this.noticeBottom;
     return SmAmbient(
       strength: 0.55,
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: appBar,
-        body: body,
-        bottomNavigationBar: bottomNavigationBar,
-        floatingActionButton: floatingActionButton,
-        resizeToAvoidBottomInset: resizeToAvoidBottomInset,
-      ),
+      child: noticeBottom == null ? page : NoticeSpot(bottom: noticeBottom, child: page),
+    );
+  }
+}
+
+/// The large title at the top left of a page, with the page's side margin. Where the page was opened on its own (from the phone's home
+/// screen) and isn't a tab, a back arrow comes first.
+class SmPageTitle extends StatelessWidget {
+  final String text;
+
+  const SmPageTitle(this.text, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.sm;
+    final back = ModalRoute.canPopOf(context) ?? false;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (back) ...[
+          const SizedBox(width: 8),
+          IconButton(
+            tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+            icon: Icon(LucideIcons.arrowLeft, size: 24, color: c.ink),
+            onPressed: () => Navigator.of(context).maybePop(),
+          ),
+          const SizedBox(width: 6),
+        ] else
+          const SizedBox(width: 22),
+        Text(text, style: ShareMeText.headline.copyWith(color: c.ink)),
+      ],
     );
   }
 }
@@ -109,7 +155,11 @@ class SmPageList extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, box) => ListView(
-        padding: padding + EdgeInsets.symmetric(horizontal: smSideInset(box.maxWidth, maxWidth: maxWidth)),
+        // Runs on under the phone's gesture bar, and its end can be scrolled out from there
+        padding:
+            padding +
+            EdgeInsets.symmetric(horizontal: smSideInset(box.maxWidth, maxWidth: maxWidth)) +
+            EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
         children: children,
       ),
     );
@@ -247,6 +297,9 @@ class SmAppLogo extends StatelessWidget {
 }
 
 class _BackdropPainter extends CustomPainter {
+  /// On Windows the page goes on in the title bar, which has one color: the lights only begin below it
+  static final double _belowTitleBar = checkPlatform([TargetPlatform.windows]) ? 72 : 0;
+
   final ShareMeColors c;
   final double strength;
   final double pixelRatio;
@@ -270,7 +323,7 @@ class _BackdropPainter extends CustomPainter {
         size.width,
         size.height,
         pixelRatio,
-        0.0,
+        _belowTitleBar,
         for (final color in [c.bgTop, c.bgBottom]) ...[color.r, color.g, color.b, 1.0],
         for (final l in lights) ...[l.color.r, l.color.g, l.color.b, l.color.a * strength, l.at.dx, l.at.dy, l.radius, 0.0],
       ];

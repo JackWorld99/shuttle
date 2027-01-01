@@ -357,8 +357,12 @@ Future<Device?> askDeviceNow(Ref ref, Device device, {Duration timeout = const D
     }
   }
 
-  final answered = (await Future.wait(ips.map(ask))).whereType<Device>().toList();
-  return answered.firstWhereOrNull((d) => d.ip == ip) ?? answered.firstWhereOrNull((d) => !isTailscaleIp(d.ip)) ?? answered.firstOrNull;
+  // All at the same time. An address where nobody is only fails when the time is up, which doesn't hold up an answer from here.
+  final answers = {for (final at in ips) at: ask(at)};
+  final here = await answers.remove(ip);
+  if (here != null) return here;
+  final elsewhere = (await Future.wait(answers.values)).nonNulls;
+  return elsewhere.firstWhereOrNull((d) => !isTailscaleIp(d.ip)) ?? elsewhere.firstOrNull;
 }
 
 /// One set of fingerprint-pinned clients per certificate identity, so they aren't rebuilt every 20 seconds (when the local
@@ -448,6 +452,13 @@ class AskBackAction extends AsyncGlobalAction {
 void movedTo(Ref ref, Device device, {required String from}) {
   addressSilent(device.fingerprint, from);
   _listDevice(ref, device);
+}
+
+/// Shuttle: a send got no answer from [device] at any address since [since], so it is shown as offline right away instead of after the
+/// next presence check. Unless it got in touch by itself meanwhile.
+void goneFrom(Ref ref, Device device, {required DateTime since}) {
+  addressSilent(device.fingerprint, device.ip!);
+  ref.redux(nearbyDevicesProvider).dispatch(RemoveUnreachableDeviceAction(fingerprint: device.fingerprint, since: since));
 }
 
 /// Runs one presence round; only one round runs at a time. [presenceDue] decides per device whether it is asked this round;
