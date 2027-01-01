@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.jpg">
-  <img src="docs/readme/hero-light.jpg" alt="Shuttle. Phone to PC, just toss it over: photos fly from the phone's send screen into the Shuttle window on the PC." width="100%">
+  <img src="docs/readme/hero-light.jpg" alt="Shuttle. Phone to PC, just toss it over: the phone opens on the newest photo with one round Send button, and the photo lands in the Shuttle window on the PC." width="100%">
 </picture>
 
 <a href="https://github.com/JackWorld99/shuttle/releases/latest/download/Shuttle-Windows-Setup.exe"><img src="docs/readme/download-windows.png" alt="Download for Windows" width="400"></a>
@@ -12,7 +12,7 @@ Free and open source · No account · [All downloads](https://github.com/JackWor
 
 </div>
 
-<p align="center"><img src="docs/readme/demo.gif" alt="Send photos from the phone, and they are on the PC a moment later" width="92%"></p>
+<p align="center"><img src="docs/readme/demo.webp" alt="One tap on the phone, and the photo slides in on the PC, ready to paste" width="92%"></p>
 
 ## Install in a minute
 
@@ -33,14 +33,15 @@ Free and open source · No account · [All downloads](https://github.com/JackWor
 </td></tr>
 </table>
 
-**Pair once:** on the PC click **Add device**, on the phone tap the scan button (top right) and point it at the code. From then on, files from your devices just arrive.
+**Pair once:** on the PC click **Add device**, on the phone tap **Scan to pair** and point it at the code. From then on, files from your devices just arrive.
 
 ## Why Shuttle
 
+- **One tap.** The phone opens on your newest photo. Tap the round button, and it's on the PC.
+- **Arrives ready to paste.** What your phone sends slides in on the PC and is copied already. The other way, <kbd>Ctrl</kbd>+<kbd>V</kbd> in Shuttle sends the PC's clipboard to your phone.
 - **Originals, untouched.** No compression, no resizing. Every file is checked with SHA-256 when it arrives.
 - **As fast as your Wi-Fi.** Straight from one device to the other, no server in between.
 - **Pair once.** After one QR scan your devices find each other, and files arrive without a tap.
-- **Copy here, paste there.** <kbd>Ctrl</kbd>+<kbd>V</kbd> sends the PC's clipboard to your phone; a link shared on the phone is ready to paste on the PC.
 - **Nothing lost on the way.** Phone offline? It waits and goes out when it's back. Cut off halfway? It picks up where it stopped.
 - **Private by design.** No account, no cloud, no tracking. Encrypted from device to device.
 
@@ -48,12 +49,12 @@ Free and open source · No account · [All downloads](https://github.com/JackWor
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/look-phone-dark.jpg">
-  <img src="docs/readme/look-phone-light.jpg" alt="On the phone: the home screen, picking who gets it, and a transfer on its way" width="100%">
+  <img src="docs/readme/look-phone-light.jpg" alt="On the phone: the newest photo on the home screen, picking several photos, and a big video on its way" width="100%">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/look-pc-dark.jpg">
-  <img src="docs/readme/look-pc-light.jpg" alt="On the PC: drop files on the window to send them to your phone" width="100%">
+  <img src="docs/readme/look-pc-light.jpg" alt="On the PC: a wall of everything received, and a photo sliding in at the bottom right, already copied" width="100%">
 </picture>
 
 ## How it compares
@@ -111,3 +112,5 @@ Bug reports, ideas and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBU
 ## License
 
 [Apache-2.0](LICENSE). Shuttle is a modified version of [LocalSend](https://github.com/localsend/localsend) (Copyright 2022-2026 Tien Do Nam, Apache-2.0); all changes are released under Apache-2.0 as well.
+
+Photos in the pictures above: Franz-Michael Schneeberger on [Unsplash](https://unsplash.com), and The Flutter Authors ([BSD-3-Clause](https://github.com/flutter/flutter/blob/master/LICENSE)).

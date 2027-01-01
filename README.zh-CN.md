@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-zh-dark.jpg">
-  <img src="docs/readme/hero-zh-light.jpg" alt="Shuttle：手机和电脑，一扔就到。照片从手机的发送页飞进电脑上的 Shuttle 窗口。" width="100%">
+  <img src="docs/readme/hero-zh-light.jpg" alt="Shuttle：手机和电脑，一扔就到。手机上打开就是最新的照片，点圆形的发送按钮，照片就落到电脑上的 Shuttle 窗口里。" width="100%">
 </picture>
 
 <a href="https://github.com/JackWorld99/shuttle/releases/latest/download/Shuttle-Windows-Setup.exe"><img src="docs/readme/download-windows-zh.png" alt="下载 Windows 版" width="400"></a>
@@ -12,7 +12,7 @@
 
 </div>
 
-<p align="center"><img src="docs/readme/demo-zh.gif" alt="手机上选几张照片发出去，电脑上马上就收到了" width="92%"></p>
+<p align="center"><img src="docs/readme/demo-zh.webp" alt="手机上点一下，照片就从电脑右下角滑出来，直接粘贴" width="92%"></p>
 
 ## 一分钟装好
 
@@ -33,14 +33,15 @@
 </td></tr>
 </table>
 
-**配对一次就好：** 电脑上点 **添加设备**，手机上点右上角的扫码按钮，对准二维码。之后你的设备发来的东西会直接收下。
+**配对一次就好：** 电脑上点 **添加设备**，手机上点 **扫码配对**，对准二维码。之后你的设备发来的东西会直接收下。
 
 ## 为什么用 Shuttle
 
+- **点一下就到。** 手机上打开就是最新的照片，点圆按钮，它就在电脑上了。
+- **收到就能粘贴。** 手机发来的东西从电脑右下角滑出来，已经复制好了。反过来，在 Shuttle 里按 <kbd>Ctrl</kbd>+<kbd>V</kbd>，就把电脑的剪贴板发到手机。
 - **原档，一个字节都不改。** 不压缩、不缩小，每个文件到了都用 SHA-256 核对。
 - **快到只看你的 WiFi。** 两台设备直接传，中间不经过任何服务器。
 - **配对一次。** 扫一次码，之后两边自动认出对方，发来的东西不用点就收下。
-- **这边复制，那边粘贴。** 电脑上按 <kbd>Ctrl</kbd>+<kbd>V</kbd> 把剪贴板发到手机；手机分享一个链接，电脑上直接能粘贴。
 - **路上不丢东西。** 手机不在线？先排着，回来就自动发。传到一半断了？从断开的地方接着传。
 - **从设计上就保护隐私。** 不用注册、不上云、不追踪，全程加密。
 
@@ -48,12 +49,12 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/look-phone-zh-dark.jpg">
-  <img src="docs/readme/look-phone-zh-light.jpg" alt="手机上：首页、选好发给谁、正在发送" width="100%">
+  <img src="docs/readme/look-phone-zh-light.jpg" alt="手机上：首页就是最新的照片、一次多选几张、正在发一段大视频" width="100%">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/look-pc-zh-dark.jpg">
-  <img src="docs/readme/look-pc-zh-light.jpg" alt="电脑上：把文件拖进窗口就发到手机" width="100%">
+  <img src="docs/readme/look-pc-zh-light.jpg" alt="电脑上：收到的东西铺成一面墙，新到的照片从右下角滑出来，已经复制好" width="100%">
 </picture>
 
 ## 和常见做法比一比
@@ -111,3 +112,5 @@ Shuttle 基于优秀的开源项目 [LocalSend](https://github.com/localsend/loc
 ## 许可证
 
 [Apache-2.0](LICENSE)。Shuttle 基于 [LocalSend](https://github.com/localsend/localsend)（Copyright 2022-2026 Tien Do Nam，Apache-2.0）修改而来，所有改动同样以 Apache-2.0 发布。
+
+上面图里的照片：Franz-Michael Schneeberger（[Unsplash](https://unsplash.com)）、The Flutter Authors（[BSD-3-Clause](https://github.com/flutter/flutter/blob/master/LICENSE)）。
